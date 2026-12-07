@@ -706,12 +706,24 @@ impl Context {
             Ok((result, handle))
         };
         let pinned = pinned_version();
-        let (mut result, mut handle) = create(pinned.as_ref().map(|(id, _)| *id))?;
-        if pinned.is_some() && (result != OK || handle.is_null()) {
-            // The pin refused: the runtime's own pick, as without the switch.
-            tracing::warn!(result, "FSR frame generation: the pinned version was refused; made with the newest instead");
-            (result, handle) = create(None)?;
-        }
+        let make = || -> Result<(u32, ffx::Context), String> {
+            let (mut result, mut handle) = create(pinned.as_ref().map(|(id, _)| *id))?;
+            if pinned.is_some() && (result != OK || handle.is_null()) {
+                // The pin refused: the runtime's own pick, as without the switch.
+                tracing::warn!(result, "FSR frame generation: the pinned version was refused; made with the newest instead");
+                (result, handle) = create(None)?;
+            }
+            Ok((result, handle))
+        };
+        // The runtime makes its pipelines in these calls. Its library is
+        // always AMD's here (`ffx::api`).
+        let wanted = crate::fgcar::wanted();
+        let host = crate::host::host().filter(|_| wanted.any());
+        let (made, swapped) = match host {
+            Some(host) => crate::fgcar::swap::creating(&host.device, wanted, make),
+            None => (make(), Default::default()),
+        };
+        let (result, mut handle) = made?;
         if result != OK || handle.is_null() {
             return Err(format!("the context could not be made (FidelityFX {result})"));
         }
@@ -720,6 +732,13 @@ impl Context {
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
         let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
+        if host.is_some() {
+            if swapped.interpolation {
+                tracing::info!(provider, ?wanted, "FSR frame generation fixes: AMD's passes swapped for ours");
+            } else {
+                tracing::warn!(provider, ?wanted, ?swapped, "FSR frame generation fixes: AMD's passes not found; off");
+            }
+        }
         Ok(Context { handle, configured_onto: AtomicUsize::new(0), next: AtomicU64::new(0), provider, memory })
     }
 
