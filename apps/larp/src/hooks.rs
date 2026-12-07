@@ -2256,7 +2256,8 @@ pub fn lod_scale(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod lod_scale_tests {
-    use super::RETAIL_BUILD;
+    /// The retail build's hash (its BLAKE3), as in `ui_pool_for_resolution`.
+    const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
     /// The two globals are where T0's sweep found every write and read of
     /// them: the scale the LOD start-up resets and the metres the apply
