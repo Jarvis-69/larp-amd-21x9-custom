@@ -456,4 +456,19 @@ mod tests {
         assert!(retiring.is_empty());
         assert_eq!(tables.take().map(|t| t.slot), Some(slot));
     }
+
+    /// Every pass of the mask compiles as `Shared::new` builds it, including
+    /// the seeds held from the previous frame. D3DCompile needs no device, so
+    /// this runs without a GPU.
+    #[test]
+    fn every_mask_pass_compiles() {
+        assert!(SOURCE.contains("HeldPx"), "the shader holds the previous frame's seeds");
+        for pass in 0..PASSES {
+            let source = format!("#define PASS {pass}
+{SOURCE}");
+            let code = crate::host::compile(&source, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+                .unwrap_or_else(|e| panic!("mask pass {pass} did not compile: {e}"));
+            assert!(!code.is_empty(), "mask pass {pass} compiled to nothing");
+        }
+    }
 }
