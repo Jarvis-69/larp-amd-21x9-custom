@@ -40,6 +40,10 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 
+# Tests build host shader stubs (`larp_shader::emit::host`, larpcity#3458).
+[dev-dependencies]
+larp-shader = { workspace = true, features = ["host"] }
+
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []

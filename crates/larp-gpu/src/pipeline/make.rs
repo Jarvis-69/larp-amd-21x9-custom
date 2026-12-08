@@ -2019,6 +2019,7 @@ mod tests {
             container: Vec::new(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            lists: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }
