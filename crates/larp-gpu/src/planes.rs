@@ -357,12 +357,11 @@ pub(crate) fn record(
     blend: bool,
 ) -> bool {
     let target = host.rtv(0, Some(back), None);
-    record_to(host, list, target, size, format, plane, viewed, blend)
+    record_to(host, list, target, size, format, plane, viewed, blend, aspect_viewport(size))
 }
 
-/// As [`record`], into a render target view the caller made of the back
-/// buffer: for a list of another thread's (AMD's swap chain's present
-/// callback, `crate::fsrfg`), which must not share the host's views.
+/// As [`record`], with the caller's render target view and viewport. The AMD
+/// present callback uses its own view and the viewport of the prepared frame.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_to(
     host: &crate::host::Host,
@@ -373,6 +372,7 @@ pub(crate) fn record_to(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
+    viewport: Option<D3D12_VIEWPORT>,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
@@ -408,7 +408,8 @@ pub(crate) fn record_to(
         };
         let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
-        let window_viewport = aspect_viewport(size);
+        // The caller's viewport (the window's, when its shape is not the output's), else the whole target.
+        let window_viewport = viewport;
         let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
