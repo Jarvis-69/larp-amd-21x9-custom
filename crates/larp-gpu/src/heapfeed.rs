@@ -236,6 +236,9 @@ struct Feed {
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
     /// ([`cards_own`]).
     cards_own: Vec<(usize, usize)>,
+    /// Union of every `cards_own` range ever observed (sorted and apart): gap
+    /// bridging never crosses any byte the GPU may ever have written.
+    ever_cards_own: Vec<(usize, usize)>,
     /// The heap's named parts ([`regions`]), for the check's report.
     #[cfg(feature = "diagnostics")]
     regions: Vec<Region>,
@@ -256,6 +259,7 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     mirror: None,
     dirty: Vec::new(),
     cards_own: Vec::new(),
+    ever_cards_own: Vec::new(),
     #[cfg(feature = "diagnostics")]
     regions: Vec::new(),
     #[cfg(feature = "diagnostics")]
@@ -345,6 +349,20 @@ impl Feed {
     /// with the lock let go. `Err`: the range needs upload memory not yet
     /// made, and nothing was taken or queued.
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
+        self.queue_from(start, from, to, None, made)
+    }
+
+    /// Directly stages `[from, to)` into upload memory and queues its copy,
+    /// bypassing the mirror coalescer (used for the initial full fill and when
+    /// `LARP_HEAP_COALESCE=0`).
+    fn queue_direct(
+        &mut self,
+        start: usize,
+        from: usize,
+        to: usize,
+        src: Option<&[u8]>,
+        made: &mut Option<Made>,
+    ) -> Result<(), Want> {
         let len = (to - from) as u64;
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
         // With the check: taken into the model, and from there into the
@@ -352,7 +370,10 @@ impl Feed {
         #[cfg(feature = "diagnostics")]
         if let Some(model) = &mut self.model {
             let beside = &mut model[from - start..to - start];
-            take(from, beside.as_mut_ptr(), to - from);
+            match src {
+                Some(s) => beside.copy_from_slice(s),
+                None => take(from, beside.as_mut_ptr(), to - from),
+            }
             // SAFETY: `data` is mapped upload memory of `to - from` bytes,
             // apart from the model.
             unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
@@ -360,7 +381,11 @@ impl Feed {
             QUEUED.store(true, Ordering::Release);
             return Ok(());
         }
-        take(from, data, to - from);
+        match src {
+            // SAFETY: `data` is mapped upload memory of `to - from` bytes.
+            Some(s) => unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), data, to - from) },
+            None => take(from, data, to - from),
+        }
         self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
         QUEUED.store(true, Ordering::Release);
         Ok(())
@@ -718,7 +743,21 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
-    feed().cards_own = joined;
+    let mut feed = feed();
+    if !joined.is_empty() {
+        let mut ever = std::mem::take(&mut feed.ever_cards_own);
+        ever.extend_from_slice(&joined);
+        ever.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ever.len());
+        for (a, b) in ever {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        feed.ever_cards_own = merged;
+    }
+    feed.cards_own = joined;
 }
 
 /// The heap's named parts are now `named` (the title's frame heaps' buffers

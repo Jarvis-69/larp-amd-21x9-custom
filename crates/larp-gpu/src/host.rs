@@ -14470,7 +14470,7 @@ impl Host {
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
-        let made = { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Heap); unsafe { self.device.CreateHeap(&desc, &mut heap) } };
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
         let heap = match made.ok().and(heap) {
             Some(heap) => heap,
             None => {
