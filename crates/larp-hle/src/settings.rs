@@ -68,15 +68,9 @@ impl Opt {
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
         match self.def.when {
-            _ if matches!(self.def.target, Target::HudPlacement | Target::HudScale)
-                && larp_gpu::hud_layout::virtual_hud() =>
-            {
-                if larp_gpu::hud_layout::live() {
-                    When::Reset
-                } else {
-                    When::Start("the experimental HUD frame reset is unavailable")
-                }
-            }
+            // The HUD options are taken at the title's frame reset (where the output size lets
+            // them act, see the menu's note), never at the next start.
+            _ if matches!(self.def.target, Target::HudPlacement | Target::HudScale) => When::Reset,
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
@@ -529,7 +523,7 @@ pub fn load(path: PathBuf) {
         // The native ultrawide output is presented at its own size whatever planes the title
         // draws (its 3840x2160 interface plane).
         if let Some(value) = o.written()
-            && matches!(size_of(value), (3440, 1440) | (5120, 1440))
+            && larp_gpu::hud_layout::native_output(size_of(value))
         {
             let (width, height) = size_of(value);
             larp_gpu::set_present_size(width, height);

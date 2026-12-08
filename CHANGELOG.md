@@ -6,12 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
-- HUD placement (`centered` / `screen edges`) and HUD scale (100%, 125%, 150%) on native ultrawide
-  output (`3440x1440`, `5120x1440`), ported from larpcity/larp: `F10` menu, `LARP_HUD_PLACEMENT`,
-  `LARP_HUD_SCALE`. They move and scale the radar; with `virtual_hud = on` in `options.ini`
-  (`LARP_EXPERIMENTAL_VIRTUAL_HUD=1`, Series X) the whole HUD, by a new interface stage. The
-  interface plane is cropped to that stage when it is drawn, as the title does not make the plane
-  again at the new size.
+- HUD placement (`centered` / `screen edges`) and HUD scale (100%, 125%, 150%), ported from
+  larpcity/larp: `F10` menu, `LARP_HUD_PLACEMENT`, `LARP_HUD_SCALE`. With `virtual_hud = on` in
+  `options.ini` (`LARP_EXPERIMENTAL_VIRTUAL_HUD=1`, Series X) they place and scale the whole HUD by a
+  new interface stage, on `3440x1440`, `5120x1440` and, for the scale, every 16:9 size (where
+  `centered` and `screen edges` are the same). The title starts on the largest stage (its interface
+  plane and pool are made once) and the chosen one is applied at a frame reset once it has settled;
+  the plane is cropped to the stage when drawn. Where the window's shape is not the output's, the
+  stage and the menu's panels follow the stretch Windows applies.
 - `5120x1440` and `3440x1440` now go through larpcity/larp's native ultrawide output
   (`NATIVE_OUTPUT`, `ultrawide_output`); the swap chain has the chosen size, not the biggest plane's
   (`output_mode`). `2560x1080` and `3840x1600` keep the fork's own Hor+ patches.

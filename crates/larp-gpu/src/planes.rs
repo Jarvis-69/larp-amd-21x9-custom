@@ -326,6 +326,17 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     })
 }
 
+/// How much wider than the buffer's shape the window shows it: the window's aspect over the
+/// buffer's. `None` when they match within 1% or `LARP_STRETCH=1` leaves the stretch be.
+pub(crate) fn window_stretch(buf: [u32; 2]) -> Option<f32> {
+    aspect_viewport(buf)?;
+    let win = crate::host::shown_client_size()?;
+    if buf[0] == 0 || buf[1] == 0 || win[0] == 0 || win[1] == 0 {
+        return None;
+    }
+    Some((win[0] as f32 / win[1] as f32) / (buf[0] as f32 / buf[1] as f32))
+}
+
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     static STRETCH: OnceLock<bool> = OnceLock::new();
     if *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1")) {
@@ -420,10 +431,14 @@ pub(crate) fn record_to(
             let (plane_w, plane_h) = (source.Width as f32, source.Height as f32);
             let (stage_w, stage_h) = (stage_w as f32, stage_h as f32);
             if stage_w <= plane_w && stage_h <= plane_h && (stage_w < plane_w || stage_h < plane_h) {
-                let (mut dest_w, mut dest_h) = (vp.Height * stage_w / stage_h, vp.Height);
-                if dest_w > vp.Width {
-                    (dest_w, dest_h) = (vp.Width, vp.Width * stage_h / stage_w);
-                }
+                // `vp` is where the whole output picture is shown. When the window's shape is not
+                // the output's, Windows stretches the buffer afterwards, so the stage is placed
+                // by its share of the output picture (aspect against the output's), not by square
+                // pixels of the buffer: the stage fills the picture's height, or its width if wider.
+                let stage_aspect = stage_w / stage_h;
+                let output_aspect = size[0] as f32 / size[1] as f32;
+                let dest_w = vp.Width * (stage_aspect / output_aspect).min(1.0);
+                let dest_h = vp.Height * (output_aspect / stage_aspect).min(1.0);
                 let dest_x = vp.TopLeftX + (vp.Width - dest_w) * 0.5;
                 let dest_y = vp.TopLeftY + (vp.Height - dest_h) * 0.5;
                 scissor = RECT {
