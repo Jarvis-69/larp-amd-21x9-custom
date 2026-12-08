@@ -3,6 +3,23 @@
 Changes of this fork (`iceboerg00/larp-amd`) on top of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- HUD placement (`centered` / `screen edges`) and HUD scale (100%, 125%, 150%) on native ultrawide
+  output (`3440x1440`, `5120x1440`), ported from larpcity/larp: `F10` menu, `LARP_HUD_PLACEMENT`,
+  `LARP_HUD_SCALE`. They move and scale the radar; with `virtual_hud = on` in `options.ini`
+  (`LARP_EXPERIMENTAL_VIRTUAL_HUD=1`, Series X) the whole HUD, by a new interface stage. The
+  interface plane is cropped to that stage when it is drawn, as the title does not make the plane
+  again at the new size.
+- `5120x1440` and `3440x1440` now go through larpcity/larp's native ultrawide output
+  (`NATIVE_OUTPUT`, `ultrawide_output`); the swap chain has the chosen size, not the biggest plane's
+  (`output_mode`). `2560x1080` and `3840x1600` keep the fork's own Hor+ patches.
+
+### Not ported
+- The world-map mouse of larpcity/larp, and its render scale of 1.0 for the title's own upscaler on
+  native ultrawide output (it left no room in the title's heap: black blocks).
+
 ## [2026.12.06-amd-4.3-test1] – 2026-12-06 (pre-release)
 
 Test build for AMD Radeon RX 6000 (RDNA 2), on top of 2026.12.05-amd-4.2. Shader recompile: yes.
