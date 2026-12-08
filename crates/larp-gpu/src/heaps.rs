@@ -148,10 +148,12 @@ impl Kind {
 }
 
 struct Heap {
-    heap: ID3D12Heap,
     /// [`Kind::Zeroed`]: a buffer over the whole heap, mapped for writing,
     /// that pieces are cleared through; nothing on the card uses it.
+    /// Declared before `heap` so Rust drops the placed resource before its
+    /// backing `ID3D12Heap`.
     span: Option<(ID3D12Resource, *mut u8)>,
+    heap: ID3D12Heap,
     /// Free pieces: offset to length, none touching another.
     free: BTreeMap<u64, u64>,
     /// Their bytes.
@@ -641,7 +643,7 @@ const ZEROED_MOST: u64 = 512 << 10;
 #[track_caller]
 pub(crate) fn zeroed_buffer(device: &ID3D12Device, pool: crate::hostmem::Pool, size: u64) -> Option<ID3D12Resource> {
     let len = size.max(1).next_multiple_of(STEP);
-    if len > ZEROED_MOST || !zeroed_on(device) {
+    if len > ZEROED_MOST || crate::residency::of(pool).is_some() || !zeroed_on(device) {
         return None;
     }
     let (heap, number, at, data) = take_mapped(device, Kind::Zeroed, len)?;
