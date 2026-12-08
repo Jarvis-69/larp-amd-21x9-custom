@@ -48,7 +48,7 @@ pub use larp_gpu::shader_replace;
 
 /// The experimental title-side HUD dimensions selected in settings.
 pub use larp_gpu::hud_layout::{
-    enable_live, maximum_virtual_size, native_output, selected_edges, selected_virtual_size, set_active_virtual_size, virtual_hud,
+    enable_live, maximum_virtual_size, native_output, virtual_hud_wanted, selected_edges, selected_virtual_size, set_active_virtual_size, virtual_hud,
 };
 
 /// The title's watchdog heartbeat is at `at`: it is fed while the title's

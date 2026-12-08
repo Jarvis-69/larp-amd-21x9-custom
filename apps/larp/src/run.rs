@@ -173,18 +173,20 @@ pub fn run(
     larp_hle::modules::placement::start();
     // (The settings file was loaded above, before the button prompts, and so before the hooks that read it.)
     let series_s = matches!(console, Console::SeriesS);
+    if series_s && larp_hle::modules::d3d12x::virtual_hud_wanted() {
+        println!("hud            the virtual HUD is for Series X: the HUD options are ignored on Series S");
+    }
     // With the virtual HUD the title's own 4K output is the 16:9 case of the HUD scale too.
     let requested = larp_hle::settings::requested_resolution()
-        .or_else(|| (larp_hle::modules::d3d12x::virtual_hud() && !series_s).then_some((3840, 2160)));
+        .or_else(|| larp_hle::modules::d3d12x::virtual_hud().then_some((3840, 2160)));
     if let Some(res) = requested {
-        if larp_hle::modules::d3d12x::native_output(res) && !(series_s && !matches!(res, (3440, 1440) | (5120, 1440))) {
+        if larp_hle::modules::d3d12x::native_output(res) {
             // larpcity/larp's native ultrawide output (the HUD placement and
             // scale options belong to it): the interface is drawn on the
             // title's 3840x2160 stage and placed by the layer.
             let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
                 // The experimental virtual HUD: the title's interface size is redirected to a
                 // stage the HUD options choose.
-                anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 // Start at the largest stage: the interface plane and the memory pool are made
                 // once, at this size, and the first frame reset applies the chosen one.
                 let size = larp_hle::modules::d3d12x::maximum_virtual_size(res)

@@ -36,11 +36,22 @@ pub fn ask_scale(value: f64) {
 /// `LARP_EXPERIMENTAL_VIRTUAL_HUD=1`: the experimental virtual HUD, read
 /// once for the run. Every reader of the switch asks here, so all agree.
 pub fn virtual_hud() -> bool {
+    virtual_hud_wanted() && !series_s()
+}
+
+/// The virtual HUD is asked for (`LARP_EXPERIMENTAL_VIRTUAL_HUD=1`), whatever console runs.
+pub fn virtual_hud_wanted() -> bool {
     static VIRTUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *VIRTUAL.get_or_init(|| {
         let value = std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").ok();
         virtual_hud_said(value.as_deref())
     })
+}
+
+/// Series S: the virtual HUD is for Series X (its interface stage is the 3840x2160 one), so the
+/// HUD options are ignored there and the title starts as it would without them.
+pub fn series_s() -> bool {
+    crate::console::current() == crate::console::Console::SeriesS
 }
 
 fn virtual_hud_said(value: Option<&str>) -> bool {
@@ -49,6 +60,7 @@ fn virtual_hud_said(value: Option<&str>) -> bool {
 
 pub(crate) fn active() -> bool {
     !virtual_hud()
+        && !series_s()
         && larp_core::NATIVE_OUTPUT.get().is_some()
         && (EDGES.load(Ordering::Relaxed) || f32::from_bits(SCALE.load(Ordering::Relaxed)) != 1.0)
 }
