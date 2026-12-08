@@ -2049,6 +2049,12 @@ fn create() -> windows::core::Result<Host> {
         };
         let rdna2 = is_amd && crate::amdgen::rdna2_workarounds(generation, byte_offset_views);
         larp_shader::emit::set_host_rdna2(rdna2);
+        let native_half = rdna2 && crate::half_probe::matches(&device, &queue).unwrap_or(false);
+        larp_shader::emit::half_convert::set_native(native_half);
+        let native_min_max = is_amd && crate::half_probe::min_max_matches(&device, &queue).unwrap_or(false);
+        larp_shader::emit::half_convert::set_native_min_max(native_min_max);
+        tracing::info!(native_half, native_min_max, "host shader probes");
+
         if is_amd {
             let driver = adapter
                 .as_ref()
