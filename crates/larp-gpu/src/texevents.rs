@@ -5377,6 +5377,8 @@ mod tests {
             rest: SHADER_READ,
             #[cfg(feature = "diagnostics")]
             present: std::sync::atomic::AtomicU32::new(0),
+            early: Early::new(),
+            early_state: Default::default(),
         })
     }
 
@@ -5615,7 +5617,10 @@ mod early_tests {
 
 #[cfg(test)]
 mod worker_tests {
-    use super::{MAX_RETAINED_READ, READ, Reader, drain_unread_with, texture_worker_count, with_runs};
+    use super::{
+        MAX_RETAINED_READ, READ, Reader, drain_unread_with, shrink_read_scratch,
+        texture_worker_count, with_runs,
+    };
 
     #[test]
     fn texture_worker_count_scales_and_clamps_between_one_and_four() {

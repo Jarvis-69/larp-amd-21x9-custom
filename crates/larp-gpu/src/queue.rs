@@ -399,7 +399,7 @@ fn drain_held(all: bool) {
                                 let can_merge = loop {
                                     match held.get(peek) {
                                         Some(Held::Wait(fence, value)) => {
-                                            if !all && crate::fence::value(fence.as_this()) < *value {
+                                            if !all && crate::fence::value(*fence as This) < *value {
                                                 break false;
                                             }
                                             peek += 1;
