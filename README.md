@@ -70,6 +70,7 @@ larp-amd pull requests included, not yet merged into 4.6.1:
 | [#3958](https://github.com/larpcity/larp/pull/3958) | Fixed denoising of ray-traced local light shadows (useful from `rt_local_shadows = medium` up) | Hoernchen |
 | [#4784](https://github.com/larpcity/larp/pull/4784) | F10 switch for the depth of field | OrangeCrane1738 |
 | [#3953](https://github.com/larpcity/larp/pull/3953) | F10 switches for the vignette, film grain and lens flares | DrinkYourKoolAid, gamingwithhomie |
+| [#3108](https://github.com/larpcity/larp/pull/3108) | Cutscenes on a screen wider than 16:9: the interface's black strips are left out, so the picture keeps its own bars across the whole width, without a second, deeper pair in the middle 16:9 (since test 5) | BigChenga1 |
 
 Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`). Every anisotropic filter of the game uses at least the chosen number of samples, here 16, the maximum. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
 
@@ -86,7 +87,7 @@ Own keys added to the `bin/launch.ps1` launcher, set in `options.ini`:
 | `upscaler_scale` | `default`, or 0.33 to 1 | Fine render scale, between the F10 menu's steps |
 | `anisotropy` | `default`, 2, 4, 8 or 16 | Least number of samples used by the game's anisotropic filters: 16 puts them all at the maximum |
 | `card_times` | `off` or `on` | Measures the card's time per part of the frame, in the log |
-| `virtual_hud` | `off` or `on` | Experimental virtual HUD of #661 (it resets the renderer after about 30 s) |
+| `virtual_hud` | `off` or `on` | Virtual HUD of #661, experimental: the game itself lays out the whole HUD for the screen's width. `on` since test 5. No renderer reset at `screen edges` 100%; another placement or scale in F10 resets it about 30 s after the start |
 
 ## The settings files
 
@@ -153,6 +154,7 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Pipeline wait (`pipeline_wait`, in `options.ini`) | full | 8 milliseconds at most: fewer stutters, but an object whose pipeline is not ready may miss a frame |
 | Output resolution (`resolution`) | 3840x2160, the console's | 3440x1440, the screen's |
 | HUD placement (`hud_placement`) | centred in 16:9 | at the screen edges |
+| Virtual HUD (`virtual_hud`, in `options.ini`) | off: at the screen edges, only the minimap moves | on: the game itself lays out the whole HUD at the screen edges, blurred backdrops and icons included |
 | Window (`borderless`) | as it is | borderless fullscreen |
 | Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
@@ -193,6 +195,7 @@ cargo build --release -p larp
 | [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
 | [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed |
 | [amd-4.6.1-stable.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.3) | stable | 2026-12-09 | Stable 2 with larp's menus in English in the supplied `settings.ini` (`language = en`). Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
+| [amd-4.6.1-test.5](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.5) | test | 2026-12-09 | Stable 3 + LarpCity #3108 (no more partial black bars in cutscenes) and the virtual HUD on (the whole HUD at the screen edges, without the dark rectangle above the map) |
 
 A new feature first goes through a test version. It joins the stable one once played without trouble.
 
