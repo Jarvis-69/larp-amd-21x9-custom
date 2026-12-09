@@ -19,7 +19,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off' }
+$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -125,6 +125,10 @@ if ($opt['upscaler_scale'] -ne 'default' -and -not ($opt['upscaler_scale'] -matc
 if ($opt['card_times'] -notin 'off', 'on') {
     throw "${ini}: card_times is off or on, not $($opt['card_times'])"
 }
+# perso: the least number of samples the title's anisotropic samplers filter with (LARP_ANISOTROPY), 2 to 16.
+if ($opt['anisotropy'] -notin 'default', '2', '4', '8', '16') {
+    throw "${ini}: anisotropy is default, 2, 4, 8 or 16, not $($opt['anisotropy'])"
+}
 
 # Intel XeSS frame generation: Intel's own SDK release, fetched once into bin\xess when xess_fg asks for it
 # (pinned and checked against its SHA-256; not shipped: Intel's licence, and 77 MB). Only its two DLLs and the licence.
@@ -191,6 +195,7 @@ if ($opt['byte_views'] -eq 'off') { $env:LARP_BYTE_VIEWS = '0' }
 if ($opt['virtual_hud'] -eq 'on') { $env:LARP_EXPERIMENTAL_VIRTUAL_HUD = '1' }
 if ($opt['upscaler_scale'] -ne 'default') { $env:LARP_UPSCALER_SCALE = $opt['upscaler_scale'] }
 if ($opt['card_times'] -eq 'on') { $env:LARP_CARD_TIMES = '1' }
+if ($opt['anisotropy'] -ne 'default') { $env:LARP_ANISOTROPY = $opt['anisotropy'] }
 # No replacement shaders: an empty folder of them (LARP_SHADER_REPLACE names a folder; '0' was read as one and larp quit).
 if ($opt['shader_replace'] -eq 'off') { $none = Join-Path $bin 'shader-replace-none'; New-Item -ItemType Directory -Force $none | Out-Null; $env:LARP_SHADER_REPLACE = $none }
 

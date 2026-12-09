@@ -169,26 +169,6 @@ fn hook(hwnd: HWND) {
 fn mouse_and_keyboard(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     use super::gameinput::mnk;
     if !mnk::enabled() {
-        // perso: played with a pad (mouse and keyboard off), the Windows
-        // cursor does not sit over the game's picture: none over the
-        // window's client area (the F10 menu is driven by keys and pads);
-        // over its frame and other windows it stays as it is.
-        if message == wm::WM_SETCURSOR && (lparam & 0xffff) == wm::HTCLIENT as isize {
-            // SAFETY: a plain cursor call on the window's thread.
-            unsafe { wm::SetCursor(std::ptr::null_mut()) };
-            return Some(1);
-        }
-        // Made active (at the start, after Alt+Tab) with the cursor resting
-        // over the picture: it goes at once, not at its first move.
-        if message == wm::WM_ACTIVATE && (wparam & 0xffff) as u32 != wm::WA_INACTIVE {
-            let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-            // SAFETY: plain cursor and window calls on the window's thread.
-            unsafe {
-                if wm::GetCursorPos(&mut at) != 0 && wm::WindowFromPoint(at) == hwnd {
-                    wm::SetCursor(std::ptr::null_mut());
-                }
-            }
-        }
         return None;
     }
     match message {
