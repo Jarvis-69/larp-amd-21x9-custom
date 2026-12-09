@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::UserData;
 use super::bitcode::{Attr, Bin, Cast, FMF_ARCP, Rmw, Term, V, pred};
 use super::container::SigElement;
-use super::shader::{Shader, flags};
+use super::shader::{RAW_MOST, Shader, flags};
 use crate::ShaderError;
 use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Barycentric, Export, Input, Interp, Io, Target};
@@ -2550,7 +2550,11 @@ pub fn host_uses_wave32() -> bool {
 
 /// Whether the host's waves are not of 32 lanes (AMD's are of 64; not yet
 /// known, as in `larp translate` without a device, counts as 64), whatever
-/// lane pairing makes of them.
+/// lane pairing makes of them. The constant-read changes measured only on
+/// waves of 64 (RADV, larpcity#1396 and #5294) apply there alone:
+/// [`Lower::shifted`]'s bound on the base, [`Lower::helper_reads_own`]
+/// outside loops and `Shader::bound`. Waves of 32 (NVIDIA, Intel) keep the
+/// translation they had until those are measured there.
 pub fn host_waves_of_64() -> bool {
     #[cfg(test)]
     if let Some(wave32) = TEST_HOST_WAVE32.get() {
@@ -10100,6 +10104,40 @@ impl<'a> Lower<'a> {
     fn shifted(&mut self, off: V, shift: ViewShift) -> V {
         let c = self.cur;
         self.s.m.host_u32_bound(shift.bytes, shift.maximum);
+        // Waves of 64 (larpcity#5294): `off = base + k` with `k` below 64
+        // (the dwords of one console load) is shifted and wrap-checked on the
+        // base alone, which is then capped at `RAW_MOST - 64`
+        // (`Shader::capped`), and `k` added after. The loads of one base
+        // share that work and differ by constants the host compiler takes as
+        // instruction offsets. Past the cap the access lies past every host
+        // view either way, as with `Shader::bound`'s own hoist.
+        if host_waves_of_64() {
+            let split = self.s.m.add_operands(off).and_then(|(a, b)| {
+                let k = |v: V| self.s.m.int_sum(v);
+                match (k(a), k(b)) {
+                    (_, Some(k)) if k < 64 => Some((a, k)),
+                    (Some(k), _) if k < 64 => Some((b, k)),
+                    _ => None,
+                }
+            });
+            let (base, k) = split.unwrap_or((off, 0));
+            let i32t = self.s.t.i32;
+            let biased = self.s.m.bin(c, Bin::Add, base, shift.bytes);
+            let t = if self.s.m.u32_upper_bound(base, 5) <= u32::MAX - shift.maximum {
+                biased
+            } else {
+                // An unsigned sum is below either operand exactly when it wraps.
+                self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[base, biased])
+            };
+            let cap = self.s.m.i32(RAW_MOST - 64);
+            let u = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[t, cap]);
+            self.s.capped.insert(u);
+            if k == 0 {
+                return u;
+            }
+            let k = self.s.m.i32(k);
+            return self.s.m.bin(c, Bin::Add, u, k);
+        }
         let biased = self.s.m.bin(c, Bin::Add, off, shift.bytes);
         if self.s.m.u32_upper_bound(off, 5) <= u32::MAX - shift.maximum {
             return biased;

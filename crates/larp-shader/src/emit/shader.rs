@@ -342,7 +342,14 @@ pub(crate) struct Shader {
     /// below `CONSTANTS_REACH`, so a constant below 2^16 added to one
     /// cannot wrap.
     pub shifts: std::collections::HashSet<V>,
+    /// Byte offsets already bounded at `RAW_MOST - 64` (`lower.rs`
+    /// `shifted`): adding a constant below 64 to one stays within
+    /// [`RAW_MOST`], so [`Shader::bound`] adds no bound of its own.
+    pub capped: std::collections::HashSet<V>,
 }
+
+/// The bound on a raw access's byte offset ([`Shader::op`]).
+pub const RAW_MOST: u32 = 0x7fff_ffc0;
 
 impl Shader {
     /// Whether a compute shader's thread group is declared as one row (see
@@ -431,6 +438,7 @@ impl Shader {
             entry,
             bounded: Default::default(),
             shifts: Default::default(),
+            capped: Default::default(),
         }
     }
 
@@ -509,7 +517,7 @@ impl Shader {
             // the first coordinate.
             139 | 140 | 68 | 69 | 79 | 78 => {
                 let at = if opcode == 78 { 2 } else { 1 };
-                let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
+                let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { RAW_MOST };
                 let i32t = self.t.i32;
                 if args.len() > at
                     && self.m.type_of(args[at]) == i32t
@@ -570,6 +578,13 @@ impl Shader {
                 _ => None,
             }
         });
+        // A capped base (at most `RAW_MOST - 64`) plus below 64: in bounds.
+        if most == RAW_MOST
+            && (self.capped.contains(&x)
+                || split.is_some_and(|(base, k)| k < 64 && self.capped.contains(&base)))
+        {
+            return x;
+        }
         if let Some((base, k)) = split
             && k > 0
         {
