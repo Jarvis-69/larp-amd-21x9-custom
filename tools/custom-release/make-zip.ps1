@@ -6,7 +6,8 @@ Fait le ZIP d'une release du fork larp-amd-rx6000-21x9-custom.
 Le ZIP se copie par-dessus un dossier larp-amd 4.6.1. Il contient :
 - bin/larp.exe et bin/shader-replace/, la sortie de `cargo build --release -p larp` ;
 - bin/launch.ps1, options.ini et data/7952987A/settings.ini, les fichiers de réglages du dépôt ;
-- LISEZMOI.txt, fait à partir du modèle tools/custom-release/LISEZMOI.txt ({VERSION} remplacé).
+- README-rx6000-21x9-custom.txt, fait à partir du modèle du même nom dans tools/custom-release/
+  ({VERSION} remplacé). Le README.txt de larp-amd, à la racine du dossier, n'est pas écrasé.
 
 Compilez d'abord avec le nom de la release, pour que le panneau F9 et zip-logs le donnent :
     $env:LARP_RELEASE_VERSION = 'amd-4.6.1-custom.2'
@@ -48,14 +49,15 @@ $files = [ordered]@{
 Get-ChildItem $shaders -File | Sort-Object Name | ForEach-Object {
     $files["bin/shader-replace/$($_.Name)"] = $_.FullName
 }
-$readme = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'LISEZMOI.txt'), [Text.Encoding]::UTF8)
+$readmeName = 'README-rx6000-21x9-custom.txt'
+$readme = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $readmeName), [Text.Encoding]::UTF8)
 $readme = ($readme -replace '\{VERSION\}', $Version) -replace "`r?`n", "`r`n"
 
 $zipPath = Join-Path $Out "larp-amd-rx6000-21x9-custom-$Version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Confirm:$false }
 $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
-    $entry = $zip.CreateEntry('LISEZMOI.txt', [System.IO.Compression.CompressionLevel]::Optimal)
+    $entry = $zip.CreateEntry($readmeName, [System.IO.Compression.CompressionLevel]::Optimal)
     $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding $false))
     try { $writer.Write($readme) } finally { $writer.Dispose() }
     foreach ($f in $files.GetEnumerator()) {

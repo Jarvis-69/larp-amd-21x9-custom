@@ -54,20 +54,20 @@ if (-not $section.Success) { throw 'README.md : section des réglages visuels in
 
 if ($env:GITHUB_SHA) {
     $origin = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
-    $built = "Compilé par [GitHub Actions]($origin/actions/runs/$env:GITHUB_RUN_ID) depuis le commit [$($env:GITHUB_SHA.Substring(0, 7))]($origin/commit/$env:GITHUB_SHA)."
+    $built = "Built by [GitHub Actions]($origin/actions/runs/$env:GITHUB_RUN_ID) from commit [$($env:GITHUB_SHA.Substring(0, 7))]($origin/commit/$env:GITHUB_SHA)."
 } else {
-    $built = 'Compilé sur un PC, hors GitHub Actions.'
+    $built = 'Built on a PC, outside GitHub Actions.'
 }
 $notes = @(
     $body
     ''
-    "### Réglages visuels : différences avec larp-amd $base"
+    "### Visual settings: differences from larp-amd $base"
     ''
     $section.Groups[1].Value.Trim()
     ''
     '---'
     ''
-    "``$(Split-Path $zip -Leaf)`` : SHA-256 ``$hash``. $built"
+    "``$(Split-Path $zip -Leaf)``: SHA-256 ``$hash``. $built"
 ) -join "`n"
 if ($notes.Length -gt 120000) { throw "Notes trop longues pour GitHub : $($notes.Length) caractères" }
 $notesOut = Join-Path $out 'notes.md'

@@ -1,189 +1,208 @@
 # larp-amd · RX 6000 · 21:9 · custom
 
-> larp-amd réglé sur mesure pour une Radeon RX 6000 et un écran ultrawide 21:9 : pull requests en avance, patchs maison et fichiers de réglages prêts à copier.
+> larp-amd tuned for a Radeon RX 6000 and a 21:9 ultrawide screen: pull requests ahead of upstream, a few patches of its own, and settings files ready to copy.
 
-*English: a personal build of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6.1 tuned for RDNA 2 Radeon cards (RX 6000) and 21:9 screens, with unmerged pull requests, a few patches of its own and its settings files at their game-folder paths. Not an official release. The notes below are in French.*
+This repository is a personal fork of [larp-amd](https://github.com/iceboerg00/larp-amd), the AMD variant of the [larp](https://github.com/larpcity/larp) compatibility layer. It starts from larp-amd 4.6.1 and adds pull requests that are not merged yet, plus a few patches of its own. It also holds the settings files in use, at the same paths as in the game folder.
 
-Ce dépôt est un fork personnel de [larp-amd](https://github.com/iceboerg00/larp-amd), la variante AMD de la couche de compatibilité [larp](https://github.com/larpcity/larp). Il part de larp-amd 4.6.1 et y ajoute des pull requests pas encore fusionnées et quelques patchs maison. Il contient aussi les fichiers de réglages utilisés, rangés aux mêmes emplacements que dans le dossier du jeu.
+It comes in two versions: the **stable** one, already played, in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch, and the **test** one, with new things to try, in the `main` branch described here. See [Versions](#versions).
 
-Il existe en deux versions : la **stable**, déjà jouée, dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable), et la **test**, avec les nouveautés à essayer, dans la branche `main` décrite ici. Voir [Versions](#versions).
+Everything is tuned and measured on a single machine:
 
-Tout est réglé et mesuré sur une seule machine :
-
-| Pièce | Modèle |
+| Part | Model |
 |---|---|
-| Carte graphique | Radeon RX 6900 XT (RDNA 2, 16 Go), pilote Adrenalin 26.11.2 |
-| Processeur | Ryzen 9 5900X, 32 Go de mémoire |
-| Écran | 3440x1440 (21:9) |
+| Graphics card | Radeon RX 6900 XT (RDNA 2, 16 GB), Adrenalin 26.11.2 driver |
+| Processor | Ryzen 9 5900X, 32 GB of memory |
+| Screen | 3440x1440 (21:9) |
 
-Ce n'est pas une version officielle. Si vous signalez un problème à larp-amd ou à LarpCity, précisez que vous utilisez cette version.
+This is not an official release. If you report a problem to larp-amd or LarpCity, say that you use this version.
 
-**Ce dépôt ne contient aucun fichier, code ou élément du jeu.** Vous fournissez les vôtres, comme avec larp-amd.
+**This repository contains no file, code or asset of the game.** You provide your own, as with larp-amd.
 
-## Ce que ça donne
+## What it gives
 
-Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, les FPS sont ramenés à une même charge de 7 000 objets dessinés par image. Ce sont les FPS calculés par la carte, avant la génération d'images.
+The measurements come from the `logs\play.log` files of real sessions. The settings changed a little from one row to the next. To compare different scenes, the FPS are normalised to the same load of 7,000 objects drawn per frame. These are the FPS the card renders, before frame generation.
 
-| Version | FPS à charge égale | FPS médians de la partie |
+| Version | FPS at equal load | Median FPS of the session |
 |---|---|---|
-| larp-amd 4.6.1 | 25,2 | 25,2 |
-| + PR #832 à #835, #661, #720, #873 et #444 | 29,3 à 29,8 | 28,4 à 29,6 |
-| + rendu à 0,54 | 31,4 à 31,9 | 31,7 à 33,5 |
-| Test 1 : + #134, #911, effets et ombres du soleil aux valeurs de la console, rendu équilibré (0,58) | 29,6 | 27,9 |
-| Test 2 : + distance de détail des objets à 1.5 | à mesurer | à mesurer |
+| larp-amd 4.6.1 | 25.2 | 25.2 |
+| + PRs #832 to #835, #661, #720, #873 and #444 | 29.3 to 29.8 | 28.4 to 29.6 |
+| + render scale 0.54 | 31.4 to 31.9 | 31.7 to 33.5 |
+| Test 1: + #134, #911, effects and sun shadows at the console's values, balanced render (0.58) | 29.6 | 27.9 |
+| Test 2: + object detail distance 1.5 | not measured on its own | not measured on its own |
+| Test 3: + LarpCity's submission, streaming and shadow fixes, depth of field, vignette and film grain off | 26.5 | 24.6 |
 
-Avec la génération d'images XeSS 2x, cela donne environ 63 FPS affichés (médiane) avec le rendu à 0,54 et environ 54 avec le rendu équilibré, contre environ 50 avec larp-amd 4.6.1.
+The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median). Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest.
 
-En ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 FPS : c'est la limite de la carte.
+With XeSS 2x frame generation, this gives about 63 FPS shown (median) with the 0.54 render scale, about 54 with the balanced render, and about 48 in the dense city of the test 3 session, against about 50 with larp-amd 4.6.1.
 
-## Ce qui change dans le moteur
+In a very dense city (11,000 to 12,600 objects per frame), the base drops to about 20 to 22 FPS: that is the card's limit.
 
-Pull requests de larp-amd intégrées, pas encore fusionnées dans la 4.6.1 :
+## What changes in the engine
 
-| PR | Ce qu'elle apporte | Auteur |
+larp-amd pull requests included, not yet merged into 4.6.1:
+
+| PR | What it brings | Author |
 |---|---|---|
-| [#832](https://github.com/iceboerg00/larp-amd/pull/832) | Moins d'attentes entre les files de la carte, géométrie envoyée d'un bloc | oopsmishap |
-| [#833](https://github.com/iceboerg00/larp-amd/pull/833) | Shaders traduits plus rapides (comprend [#731](https://github.com/iceboerg00/larp-amd/pull/731) de TibixDev) | oopsmishap, TibixDev, SteamEngineAmur |
-| [#834](https://github.com/iceboerg00/larp-amd/pull/834) | Priorités de résidence en mémoire de la carte | oopsmishap |
-| [#835](https://github.com/iceboerg00/larp-amd/pull/835) | Optimisations processeur reprises de LarpCity | oopsmishap |
-| [#661](https://github.com/iceboerg00/larp-amd/pull/661) | Sortie ultrawide native et placement du HUD | addi1000 |
-| [#720](https://github.com/iceboerg00/larp-amd/pull/720) | Plus de contours bleus sur l'eau la nuit | TibixDev |
-| [#873](https://github.com/iceboerg00/larp-amd/pull/873) | Boucles de ray tracing plafonnées et gardes contre les blocages de la carte | shadow9owo |
-| [#444](https://github.com/iceboerg00/larp-amd/pull/444) | Plus de textures périmées après une réinitialisation du rendu | TibixDev |
-| [#134](https://github.com/iceboerg00/larp-amd/pull/134) | Les archives du jeu sont lues en parallèle, pour que la qualité HD arrive plus vite | SleepyYui |
-| [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Les boucles des shaders traduits sortent proprement à leur limite : moins de registres gaspillés sur AMD, donc des shaders plus rapides, surtout celui des ombres (gain mesuré sur une RX 6700 XT) | mahhnameisjeff |
+| [#832](https://github.com/iceboerg00/larp-amd/pull/832) | Fewer waits between the card's queues, geometry sent in one block | oopsmishap |
+| [#833](https://github.com/iceboerg00/larp-amd/pull/833) | Faster translated shaders (includes [#731](https://github.com/iceboerg00/larp-amd/pull/731) by TibixDev) | oopsmishap, TibixDev, SteamEngineAmur |
+| [#834](https://github.com/iceboerg00/larp-amd/pull/834) | Residency priorities in the card's memory | oopsmishap |
+| [#835](https://github.com/iceboerg00/larp-amd/pull/835) | CPU optimisations taken from LarpCity | oopsmishap |
+| [#661](https://github.com/iceboerg00/larp-amd/pull/661) | Native ultrawide output and HUD placement | addi1000 |
+| [#720](https://github.com/iceboerg00/larp-amd/pull/720) | No more blue outlines on water at night | TibixDev |
+| [#873](https://github.com/iceboerg00/larp-amd/pull/873) | Capped ray tracing loops and guards against card hangs | shadow9owo |
+| [#444](https://github.com/iceboerg00/larp-amd/pull/444) | No more stale textures after a renderer reset | TibixDev |
+| [#134](https://github.com/iceboerg00/larp-amd/pull/134) | The game's archives are read in parallel, so HD quality arrives sooner | SleepyYui |
+| [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Loops of the translated shaders exit cleanly at their limit: fewer wasted registers on AMD, so faster shaders, above all the shadow one (gain measured on an RX 6700 XT) | mahhnameisjeff |
 
-Patch maison, dans le code : **filtrage anisotrope relevé** (`LARP_ANISOTROPY`). Chaque filtre anisotrope que le jeu crée dans ses tables de descripteurs utilise au moins le nombre d'échantillons choisi, ici 16, le maximum. Les autres filtres ne changent pas.
+[LarpCity](https://github.com/larpcity/larp) pull requests ported into larp-amd's code. None of them changes the shader translator, so nothing is rebuilt:
 
-Effet limité pour l'instant : d'après le journal, le jeu déclare presque tous ses filtres anisotropes directement dans le code de ses shaders (environ 1 000 sur 65 000 filtres, surtout en 4x), et ceux-là ne sont que comptés.
-
-Patch repris de LarpCity : **maintien de la distance de détail des objets** (`lod_scale`). Le jeu remet cette distance à 1 à son démarrage ; le patch remet la valeur choisie. Il ne fait rien quand `lod_scale = default`. Ici, il maintient 1.5.
-
-Clés maison ajoutées au lanceur `bin/launch.ps1`, à régler dans `options.ini` :
-
-| Clé | Valeurs | Effet |
+| PR | What it brings | Author |
 |---|---|---|
-| `upscaler_scale` | `default`, ou de 0.33 à 1 | Échelle de rendu fine, entre les paliers du menu F10 |
-| `anisotropy` | `default`, 2, 4, 8 ou 16 | Nombre d'échantillons au moins utilisé par les filtres anisotropes du jeu : 16 les met tous au maximum |
-| `card_times` | `off` ou `on` | Mesure du temps de la carte par partie de l'image, dans le journal |
-| `virtual_hud` | `off` ou `on` | HUD virtuel expérimental de #661 (il réinitialise le rendu vers 30 s) |
+| [#3900](https://github.com/larpcity/larp/pull/3900) | Only the changed parts of buffers are sent to the card again: far fewer copies | molodayamama |
+| [#2253](https://github.com/larpcity/larp/pull/2253) | Copies to the card start before texture work, and readbacks after it | Kisanae |
+| [#3570](https://github.com/larpcity/larp/pull/3570) | Consecutive submissions to the card are coalesced: fewer submissions per frame | topangag |
+| [#4448](https://github.com/larpcity/larp/pull/4448), [#4969](https://github.com/larpcity/larp/pull/4969) | Texture mip levels are read outside the lock, and faster: fewer hitches when textures arrive | owsware |
+| [#3092](https://github.com/larpcity/larp/pull/3092) | The textures of mip levels are made ahead, on a thread of their own | muffincobra |
+| [#4258](https://github.com/larpcity/larp/pull/4258) | Textures are detiled in the background on 1 to 4 threads: HD quality arrives sooner | RodriMora |
+| [#4014](https://github.com/larpcity/larp/pull/4014) | Urgent DirectStorage reads keep their priority | vanya890 |
+| [#710](https://github.com/larpcity/larp/pull/710) | No more dark squares in the sun's shadows | XG2020 |
+| [#3958](https://github.com/larpcity/larp/pull/3958) | Fixed denoising of ray-traced local light shadows (useful from `rt_local_shadows = medium` up) | Hoernchen |
+| [#4784](https://github.com/larpcity/larp/pull/4784) | F10 switch for the depth of field | OrangeCrane1738 |
+| [#3953](https://github.com/larpcity/larp/pull/3953) | F10 switches for the vignette, film grain and lens flares | DrinkYourKoolAid, gamingwithhomie |
 
-## Les fichiers de réglages
+Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`). Every anisotropic filter of the game uses at least the chosen number of samples, here 16, the maximum. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
 
-Ils sont rangés comme dans le dossier du jeu :
+Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Here it holds 1.5.
 
-| Dans ce dépôt | Rôle |
+Own keys added to the `bin/launch.ps1` launcher, set in `options.ini`:
+
+| Key | Values | Effect |
+|---|---|---|
+| `upscaler_scale` | `default`, or 0.33 to 1 | Fine render scale, between the F10 menu's steps |
+| `anisotropy` | `default`, 2, 4, 8 or 16 | Least number of samples used by the game's anisotropic filters: 16 puts them all at the maximum |
+| `card_times` | `off` or `on` | Measures the card's time per part of the frame, in the log |
+| `virtual_hud` | `off` or `on` | Experimental virtual HUD of #661 (it resets the renderer after about 30 s) |
+
+## The settings files
+
+They are laid out as in the game folder:
+
+| In this repository | Role |
 |---|---|
-| [`bin/launch.ps1`](bin/launch.ps1) | Le lanceur de larp-amd 4.6.1, avec les clés maison |
-| [`options.ini`](options.ini) | Les options de lancement : 60 FPS au plus, génération d'images XeSS 2x, anisotropie 16x, `pipeline_wait = 8`, `game_taa = keep` |
-| [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | Les réglages graphiques du jeu, que le menu F10 modifie aussi |
+| [`bin/launch.ps1`](bin/launch.ps1) | larp-amd 4.6.1's launcher, with the own keys |
+| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, 16x anisotropy, `pipeline_wait = 8`, `game_taa = keep` |
+| [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | The game's graphics settings, which the F10 menu also changes |
 
-`resolution = 3440x1440` et `language = fr` sont à adapter à votre écran et à votre langue.
+Adapt `resolution = 3440x1440` and `language = fr` to your screen and language.
 
-## Réglages visuels : différences avec larp-amd
+## Visual settings: differences from larp-amd
 
 <!-- reglages:debut -->
-larp-amd 4.6.1 ne fournit pas de `settings.ini` : le jeu garde ses valeurs de console (Series X) et larp ses propres valeurs par défaut. Voici, réglage par réglage, tout ce que ce fork change à l'image. Le reste est identique à larp-amd.
+larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd.
 
-**Plus net ou plus détaillé que larp-amd**
+**Sharper or more detailed than larp-amd**
 
-| Réglage | larp-amd | Ce fork | Effet |
+| Setting | larp-amd | This fork | Effect |
 |---|---|---|---|
-| Taille de rendu sous FSR (`upscaler_mode`) | performance : 0,5, environ 1720x720 | balanced : 0,58, environ 2000x832 | Image plus fine |
-| Netteté de FSR (`upscaler_sharpening`) | off | 0.5 | Image plus nette |
-| Distance de détail des objets (`lod_scale`) | 1 | 1.5 | Objets et arbres détaillés plus loin. Le jeu remet cette distance à 1 à son démarrage : un patch du fork la maintient |
-| Distance des textures (`tex_lod_scale_global`) | 1 | 1.5 | Textures HD plus loin |
-| Textures passées en HD par image (`max_tex_upgrades_per_frame`) | 5 | 40 | La HD arrive plus vite |
-| Objets lointains en imposteurs (`imposter_quality`) | medium | high | Lointain plus fin |
-| Filtrage anisotrope (`anisotropy`, dans `options.ini`) | celui du jeu | 16x au moins | Sol et routes plus nets au loin. Effet limité : le jeu déclare la plupart de ses filtres dans ses shaders, que ce réglage ne touche pas |
-| Flou de mouvement (`motion_blur`) | on | off | Image nette en mouvement |
+| Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | balanced: 0.58, about 2000x832 | Finer picture |
+| FSR sharpening (`upscaler_sharpening`) | off | 0.5 | Sharper picture |
+| Object detail distance (`lod_scale`) | 1 | 1.5 | Objects and trees detailed further away. The game resets this distance to 1 when it starts: a patch of the fork holds it |
+| Texture distance (`tex_lod_scale_global`) | 1 | 1.5 | HD textures further away |
+| Textures upgraded to HD per frame (`max_tex_upgrades_per_frame`) | 5 | 40 | HD arrives sooner |
+| Distant objects as impostors (`imposter_quality`) | medium | high | Finer distance |
+| Anisotropic filtering (`anisotropy`, in `options.ini`) | the game's, mostly 4x | at least 16x | Ground and roads sharper in the distance |
+| Motion blur (`motion_blur`) | on | off | Sharp picture in motion |
+| Depth of field (`depth_of_field`) | on | off | The whole picture stays sharp, with no blur in the foreground or far away |
+| Film grain (`film_grain`) | on | off | Picture without grain (experimental setting) |
 
-**Moins net ou moins détaillé que larp-amd, pour les FPS**
+**Less sharp or less detailed than larp-amd, for FPS**
 
-| Réglage | larp-amd | Ce fork |
+| Setting | larp-amd | This fork |
 |---|---|---|
-| Anti-crénelage du jeu sous FSR (`game_taa`, dans `options.ini`) | coupé : image plus nette | gardé : moins de scintillement, image un peu plus douce |
-| Ombres des lumières locales (`local_shadow_quality`) | high | low |
-| Ombres dynamiques en ray tracing (`rt_dynamic_shadows`) | on | off |
-| Ombres des surfaces transparentes (`shadow_alpha_shadow_quality`) | medium | low |
-| Ombres teintées des surfaces transparentes (`shadow_alpha_tinted_shadows`) | on | off |
-| Ombres de l'herbe (`shadow_grass_shadows`) | medium | low |
-| Ombres des particules (`shadow_particle_shadows`) | on | off |
-| Reflets des miroirs (`mirror_quality`) | high | low |
-| Particules (`particle_quality`) | medium | low |
+| Game anti-aliasing under FSR (`game_taa`, in `options.ini`) | off: sharper picture | kept: less shimmering, slightly softer picture |
+| Local light shadows (`local_shadow_quality`) | high | low |
+| Ray-traced dynamic shadows (`rt_dynamic_shadows`) | on | off |
+| Shadows of transparent surfaces (`shadow_alpha_shadow_quality`) | medium | low |
+| Tinted shadows of transparent surfaces (`shadow_alpha_tinted_shadows`) | on | off |
+| Grass shadows (`shadow_grass_shadows`) | medium | low |
+| Particle shadows (`shadow_particle_shadows`) | on | off |
+| Mirror reflections (`mirror_quality`) | high | low |
+| Particles (`particle_quality`) | medium | low |
 | Tessellation (`tessellation`) | high | low |
-| Volumétrie : brouillard, rayons de lumière (`volumetrics_quality`) | custom, un niveau propre à la console | low |
-| Éclairage de la volumétrie (`volumetrics_lighting_quality`) | medium | low |
-| Décalques : impacts, traces (`decal_quality`) | high | low |
-| Neige, boue et sable qui se déforment (`deepsurface_quality`) | high | low |
-| Fourrure (`fur_display_quality`) | medium | low |
-| Cheveux, mémoire sur la carte (`hair_gpu_memory_budget`) | high | low |
-| Cheveux, simulation (`hair_simulation_quality`) | high | low |
-| Distance de l'herbe (`grass_lod`) | 1 | 0.25 |
+| Volumetrics: fog, light shafts (`volumetrics_quality`) | custom, a console-only level | low |
+| Volumetric lighting (`volumetrics_lighting_quality`) | medium | low |
+| Decals: impacts, marks (`decal_quality`) | high | low |
+| Deforming snow, mud and sand (`deepsurface_quality`) | high | low |
+| Fur (`fur_display_quality`) | medium | low |
+| Hair, card memory (`hair_gpu_memory_budget`) | high | low |
+| Hair, simulation (`hair_simulation_quality`) | high | low |
+| Grass distance (`grass_lod`) | 1 | 0.25 |
 
-**Autres différences**
+**Other differences**
 
-| Réglage | larp-amd | Ce fork |
+| Setting | larp-amd | This fork |
 |---|---|---|
-| Génération d'images (`xess_fg`, dans `options.ini`) | aucune, sauf dans le menu F10 | XeSS 2x : une image générée pour chaque image du jeu |
-| Plafond d'images (`frame_rate`, dans `options.ini`) | 30 FPS, la valeur du jeu, modifiable dans F10 | 60 FPS |
-| Attente des pipelines (`pipeline_wait`, dans `options.ini`) | complète | 8 millisecondes au plus : moins de saccades, mais un objet dont le pipeline n'est pas prêt peut manquer une image |
-| Définition de sortie (`resolution`) | 3840x2160, celle de la console | 3440x1440, celle de l'écran |
-| Placement du HUD (`hud_placement`) | centré en 16:9 | aux bords de l'écran |
-| Fenêtre (`borderless`) | telle quelle | plein écran sans bordure |
-| Langue (`language`) | anglais | français |
+| Frame generation (`xess_fg`, in `options.ini`) | none, except from the F10 menu | XeSS 2x: one generated frame for each game frame |
+| Frame cap (`frame_rate`, in `options.ini`) | 30 FPS, the game's value, adjustable in F10 | 60 FPS |
+| Pipeline wait (`pipeline_wait`, in `options.ini`) | full | 8 milliseconds at most: fewer stutters, but an object whose pipeline is not ready may miss a frame |
+| Output resolution (`resolution`) | 3840x2160, the console's | 3440x1440, the screen's |
+| HUD placement (`hud_placement`) | centred in 16:9 | at the screen edges |
+| Window (`borderless`) | as it is | borderless fullscreen |
+| Language (`language`) | English | French |
+| Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
-Trois réglages sont écrits à la valeur de la console, donc sans différence : ombres du soleil en espace écran (0), ombres longues (off) et ombres du relief (0). Tous les autres restent à `default`, comme dans larp-amd : ombres du soleil, reflets, eau, éclairage global, qualité des arbres, etc.
+Three settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off) and terrain shadows (0). All the others stay at `default`, as in larp-amd: sun shadows, reflections, lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
 <!-- reglages:fin -->
 
-## Installer
+## Install
 
-1. Installez [larp-amd 4.6.1](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1) en suivant ses instructions.
-2. Récupérez cette version, au choix :
-   - **le plus simple** : téléchargez le ZIP de la dernière version dans les [Releases](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases). Il contient `bin\larp.exe`, les shaders de remplacement et les trois fichiers de réglages ;
-   - **ou** compilez-la (voir plus bas). `target\release\larp.exe` va dans `bin\`, le contenu de `target\shader-replace\` dans `bin\shader-replace\`, et les trois fichiers de réglages de ce dépôt à leur place.
-3. Faites d'abord une copie de vos `bin\larp.exe`, `bin\launch.ps1`, `options.ini` et `data\7952987A\settings.ini`. Copiez ensuite les nouveaux fichiers par-dessus le dossier de larp-amd 4.6.1. Adaptez `resolution` et `language` dans `settings.ini`.
-4. Au premier lancement, tous les shaders sont recompilés, car le traducteur a changé (#833, #911). Comptez 20 à 40 minutes sur l'écran d'accueil. Les lancements suivants sont rapides.
+1. Install [larp-amd 4.6.1](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1) by following its instructions.
+2. Get this version, either:
+   - **the simplest way**: download the ZIP of the latest version from the [Releases](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases). It holds `bin\larp.exe`, the replacement shaders and the three settings files;
+   - **or** build it (see below). `target\release\larp.exe` goes into `bin\`, the content of `target\shader-replace\` into `bin\shader-replace\`, and the three settings files of this repository to their places.
+3. First back up your `bin\larp.exe`, `bin\launch.ps1`, `options.ini` and `data\7952987A\settings.ini`. Then copy the new files over the larp-amd 4.6.1 folder. Adapt `resolution` and `language` in `settings.ini`.
+4. At the first launch, all shaders are rebuilt, because the translator changed (#833, #911). Allow 20 to 40 minutes on the title screen. Later launches are quick. Coming from a test version, nothing is rebuilt.
 
-## Compiler
+## Build
 
-Il faut Rust (la version est fixée par `rust-toolchain.toml`) et le compilateur dxc du Windows SDK, pour les shaders de remplacement.
+You need Rust (the version is pinned by `rust-toolchain.toml`) and the Windows SDK's dxc compiler, for the replacement shaders.
 
 ```powershell
 cargo build --release -p larp
 ```
 
-## Prudence
+## Caution
 
-- Ne changez pas le mode de l'agrandisseur dans F10 pendant une partie. Changez-le, puis relancez le jeu. Sinon le rendu se dégrade jusqu'au redémarrage (voir [#717](https://github.com/iceboerg00/larp-amd/issues/717)).
-- Gardez `fg_proxy = off`. La génération d'images FSR par la swap chain AMD a fait planter la RX 6900 XT deux fois. La FSR avec le rythme de larp était moins fluide. XeSS reste le meilleur choix sur cette carte.
-- Téléchargez larp et larp-amd uniquement depuis leurs pages GitHub officielles.
-- N'exécutez jamais une commande trouvée dans un commentaire de ticket, du genre `iex (irm ...)`. Des commentaires piégés de ce type circulent sous les tickets de LarpCity.
+- Do not change the upscaler mode in F10 during a session. Change it, then restart the game. Otherwise the rendering degrades until the next start (see [#717](https://github.com/iceboerg00/larp-amd/issues/717)).
+- Keep `fg_proxy = off`. FSR frame generation through AMD's swap chain crashed the RX 6900 XT twice. FSR with larp's pacing was less smooth. XeSS remains the best choice on this card.
+- Download larp and larp-amd only from their official GitHub pages.
+- Never run a command found in an issue comment, such as `iex (irm ...)`. Trapped comments of this kind circulate under LarpCity's issues.
 
 ## Versions
 
-| Version | Type | Date | Contenu |
+| Version | Type | Date | Content |
 |---|---|---|---|
-| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, curseur caché à la manette. Code dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) |
-| [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | La stable + #134, #911, anisotropie 16x et effets par pixel aux valeurs de la console |
-| [amd-4.6.1-test.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.2) | test | 2026-12-09 | La test 1 sans le curseur caché, avec le rendu équilibré (0,58), les ombres du soleil de la console et la distance de détail des objets à 1.5 |
+| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PRs #832 to #835, #661, #720, #873 and #444, cursor hidden with a gamepad. Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
+| [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | The stable + #134, #911, 16x anisotropy and per-pixel effects at the console's values |
+| [amd-4.6.1-test.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.2) | test | 2026-12-09 | Test 1 without the hidden cursor, with the balanced render (0.58), the console's sun shadows and the object detail distance at 1.5 |
+| [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
 
-Une nouveauté passe d'abord par une version test. Elle rejoint la stable une fois jouée sans souci.
+A new feature first goes through a test version. It joins the stable one once played without trouble.
 
-Les releases sont automatiques. Une étiquette `amd-4.6.1-test.N` (sur `main`) ou `amd-4.6.1-stable.N` (sur `stable`) poussée sur GitHub lance le workflow [Release](.github/workflows/release.yml). Il compile le code de l'étiquette sur un serveur Windows de GitHub, avec la version de Rust de `rust-toolchain.toml` et le compilateur de shaders DXC 1.9.2602, le même que pour le build testé. Il fait ensuite le ZIP et publie la release. Les notes viennent de `tools/custom-release/notes/<étiquette>.md`, suivies de la section [Réglages visuels](#réglages-visuels--différences-avec-larp-amd) de ce README. Une test sort en pré-version, une stable comme dernière version.
+Releases are automatic. A tag `amd-4.6.1-test.N` (on `main`) or `amd-4.6.1-stable.N` (on `stable`) pushed to GitHub starts the [Release](.github/workflows/release.yml) workflow. It builds the tag's code on a GitHub Windows server, with the Rust version of `rust-toolchain.toml` and the DXC 1.9.2602 shader compiler, the same as for the tested build. It then makes the ZIP and publishes the release. The notes come from `tools/custom-release/notes/<tag>.md`, followed by the [Visual settings](#visual-settings-differences-from-larp-amd) section of this README. A test is published as a pre-release, a stable as the latest release.
 
-Pour publier, une fois les notes de la version commitées, depuis un dépôt propre sur la bonne branche :
+To publish, once the version's notes are committed, from a clean repository on the right branch:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\custom-release\publier.ps1 -Canal test
 ```
 
-Le script prend le numéro suivant, pose l'étiquette, pousse la branche et l'étiquette, puis attend la release et donne son adresse.
+The script takes the next number, sets the tag, pushes the branch and the tag, then waits for the release and gives its address.
 
-## Crédits et licence
+## Credits and license
 
-Tout le travail de fond revient aux équipes de [larp](https://github.com/larpcity/larp) et de [larp-amd](https://github.com/iceboerg00/larp-amd), ainsi qu'aux auteurs des pull requests citées plus haut. Ce dépôt n'est qu'un assemblage et un réglage.
+All the groundwork belongs to the [larp](https://github.com/larpcity/larp) and [larp-amd](https://github.com/iceboerg00/larp-amd) teams, and to the authors of the pull requests listed above. This repository is only an assembly and a tuning.
 
-Fork tenu par [Jarvis-69](https://github.com/Jarvis-69), avec [Claude](https://www.anthropic.com/claude) (Anthropic) pour l'intégration des pull requests, les patchs maison, les mesures et cette documentation. Le README d'origine de larp-amd, en anglais, est [sur son dépôt](https://github.com/iceboerg00/larp-amd#readme), et sa documentation est dans [`docs/`](docs/).
+Fork maintained by [Jarvis-69](https://github.com/Jarvis-69), with [Claude](https://www.anthropic.com/claude) (Anthropic) for the pull request integration, the own patches, the measurements and this documentation. larp-amd's original README is [on its repository](https://github.com/iceboerg00/larp-amd#readme), and its documentation is in [`docs/`](docs/).
 
-La licence est celle de larp : [GPL-3.0-or-later](LICENSE).
+The license is larp's: [GPL-3.0-or-later](LICENSE).
