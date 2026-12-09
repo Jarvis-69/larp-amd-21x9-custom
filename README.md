@@ -6,6 +6,8 @@
 
 Ce dépôt est un fork personnel de [larp-amd](https://github.com/iceboerg00/larp-amd), la variante AMD de la couche de compatibilité [larp](https://github.com/larpcity/larp). Il part de larp-amd 4.6.1 et y ajoute des pull requests pas encore fusionnées et quelques patchs maison. Il contient aussi les fichiers de réglages utilisés, rangés aux mêmes emplacements que dans le dossier du jeu.
 
+Il existe en deux versions : la **stable**, déjà jouée, dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable), et la **test**, avec les nouveautés à essayer, dans la branche `main` décrite ici. Voir [Versions](#versions).
+
 Tout est réglé et mesuré sur une seule machine :
 
 | Pièce | Modèle |
@@ -109,16 +111,19 @@ cargo build --release -p larp
 
 ## Versions
 
-| Version | Date | Contenu |
-|---|---|---|
-| [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | 2026-12-09 | Première release : larp-amd 4.6.1, les 10 pull requests et les patchs maison ci-dessus |
+| Version | Type | Date | Contenu |
+|---|---|---|---|
+| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, maintien du LOD et curseur caché. Code dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) |
+| [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | La stable + #134, #911, anisotropie 16x et effets par pixel aux valeurs de la console |
 
-Pour préparer la suivante, compilez avec le nom de la version, puis faites le ZIP. Il arrive dans `target\custom-release\` :
+Une nouveauté passe d'abord par une version test. Elle rejoint la stable une fois jouée sans souci.
+
+Pour préparer une version, compilez avec son nom, depuis `main` pour une test ou depuis `stable` pour une stable, puis faites le ZIP. Il arrive dans `target\custom-release\` :
 
 ```powershell
-$env:LARP_RELEASE_VERSION = 'amd-4.6.1-custom.2'
+$env:LARP_RELEASE_VERSION = 'amd-4.6.1-test.2'
 cargo build --release -p larp
-powershell -ExecutionPolicy Bypass -File tools\custom-release\make-zip.ps1 -Version amd-4.6.1-custom.2
+powershell -ExecutionPolicy Bypass -File tools\custom-release\make-zip.ps1 -Version amd-4.6.1-test.2
 ```
 
 ## Crédits et licence
