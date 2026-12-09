@@ -36,6 +36,7 @@ mod registry;
 pub mod rainrange;
 pub mod runtime;
 pub mod screenfx;
+pub mod speedtex;
 pub mod settings;
 
 pub use host::HostPolicy;
