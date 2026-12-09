@@ -22,19 +22,19 @@ Ce n'est pas une version officielle. Si vous signalez un problème à larp-amd o
 
 ## Ce que ça donne
 
-Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, le temps par image est ramené à 7 000 objets dessinés par image (environ 0,78 ms par millier d'objets).
+Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, les FPS sont ramenés à une même charge de 7 000 objets dessinés par image. Ce sont les FPS calculés par la carte, avant la génération d'images.
 
-| Version | Temps par image, à charge égale | Images calculées par seconde (médiane) |
+| Version | FPS à charge égale | FPS médians de la partie |
 |---|---|---|
-| larp-amd 4.6.1 | 39,7 ms | 25,2 |
-| + PR #832 à #835, #661, #720, #873 et #444 | 33,6 à 34,1 ms | 28,4 à 29,6 |
-| + rendu à 0,54 | 31,3 à 31,8 ms | 31,7 à 33,5 |
+| larp-amd 4.6.1 | 25,2 | 25,2 |
+| + PR #832 à #835, #661, #720, #873 et #444 | 29,3 à 29,8 | 28,4 à 29,6 |
+| + rendu à 0,54 | 31,4 à 31,9 | 31,7 à 33,5 |
 
-Avec la génération d'images XeSS 2x, cela donne environ 63 images affichées par seconde (médiane), contre environ 50 avec larp-amd 4.6.1.
+Avec la génération d'images XeSS 2x, cela donne environ 63 FPS affichés (médiane), contre environ 50 avec larp-amd 4.6.1.
 
 Ce code a tourné environ une heure en jeu sans plantage, dont environ 15 minutes avec les derniers réglages (ombres du soleil en ultra, textures HD plus rapides).
 
-Connu : en ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 images par seconde, la limite de la carte. De brefs à-coups apparaissent aussi quand un nouveau quartier s'affiche, le temps de compiler ses pipelines.
+Connu : en ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 FPS, la limite de la carte. De brefs à-coups apparaissent aussi quand un nouveau quartier s'affiche, le temps de compiler ses pipelines.
 
 ## Ce qui change dans le moteur
 
@@ -51,10 +51,7 @@ Pull requests de larp-amd intégrées, pas encore fusionnées dans la 4.6.1 :
 | [#873](https://github.com/iceboerg00/larp-amd/pull/873) | Boucles de ray tracing plafonnées et gardes contre les blocages de la carte | shadow9owo |
 | [#444](https://github.com/iceboerg00/larp-amd/pull/444) | Plus de textures périmées après une réinitialisation du rendu | TibixDev |
 
-Patchs maison, dans le code :
-
-- **Maintien de la distance de détail** : le jeu remet `lod_scale` à 1 au démarrage, et ce patch garde la valeur choisie. Il est repris de [larpcity/larp#1937](https://github.com/larpcity/larp/pull/1937).
-- **Curseur caché** sur l'image pendant le jeu à la manette.
+Patch maison, dans le code : **curseur caché** sur l'image pendant le jeu à la manette.
 
 Clés maison ajoutées au lanceur `bin/launch.ps1`, à régler dans `options.ini` :
 
@@ -110,7 +107,7 @@ cargo build --release -p larp
 
 | Version | Type | Date | Contenu |
 |---|---|---|---|
-| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | Cette branche : larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, maintien du LOD et curseur caché |
+| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | Cette branche : larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, curseur caché à la manette |
 | [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | La stable + #134, #911, anisotropie 16x et effets par pixel aux valeurs de la console (branche `main`) |
 
 Une nouveauté passe d'abord par une version test. Elle rejoint la stable une fois jouée sans souci.
