@@ -158,7 +158,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, id });
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
     put(out, file)
 }
 
@@ -284,9 +284,67 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    /// Each worker's own handle to the file, opened at its first read
+    /// ([`File::reader`]).
+    readers: Box<[OnceLock<Option<std::fs::File>>]>,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+}
+
+/// Handles a file keeps for workers; workers past this many share them.
+const READERS: usize = 64;
+
+impl File {
+    fn new(file: std::fs::File, id: Option<store::FileId>) -> File {
+        File { file, readers: (0..READERS).map(|_| OnceLock::new()).collect(), id }
+    }
+
+    /// The handle this thread reads the file through: a worker's own,
+    /// else the one the title opened.
+    ///
+    /// The host does the reads of a handle opened without
+    /// `FILE_FLAG_OVERLAPPED` one after the other, so workers reading one
+    /// archive through one handle waited for each other's reads: as many
+    /// reads at once as there are files being read, at most. Through a
+    /// handle each they run at once, as the console's hardware runs a
+    /// queue's requests. (larp-amd pull request 134.)
+    fn reader(&self) -> &std::fs::File {
+        let Some(worker) = WORKER.get() else {
+            return &self.file;
+        };
+        self.readers[worker % READERS].get_or_init(|| reopen(&self.file)).as_ref().unwrap_or(&self.file)
+    }
+}
+
+/// Another handle to `file`, for reading; `None` if the host gives none
+/// (then the first one is read). It shares every access, although it only
+/// reads: a new handle must share what the other handles to the file
+/// already have, and this way it is refused nothing the first was given.
+fn reopen(file: &std::fs::File) -> Option<std::fs::File> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // SAFETY: a handle we hold open.
+    let handle = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, share, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        let error = std::io::Error::last_os_error();
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "dstorage: a file could not be opened again; its worker reads the first handle");
+        } else {
+            tracing::debug!(%error, "dstorage: a file could not be opened again");
+        }
+        return None;
+    }
+    // SAFETY: a handle just opened, ours alone.
+    Some(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+thread_local! {
+    /// This thread's number among the workers (`None`: not a worker).
+    static WORKER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -512,10 +570,10 @@ fn scheduler() -> Option<&'static Scheduler> {
             .map(|n| n.clamp(1, 64))
             .unwrap_or(default_workers);
         let started = (0..workers)
-            .filter(|i| {
+            .filter(|&i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || work(scheduler, i))
                     .is_ok()
             })
             .count();
@@ -551,8 +609,10 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-/// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler) {
+/// A worker, the `number`th: runs the next read of the most deserving
+/// queue.
+fn work(scheduler: &'static Scheduler, number: usize) {
+    WORKER.set(Some(number));
     #[cfg(windows)]
     // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
     unsafe {
@@ -1325,9 +1385,7 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     let _permit = file_read_limit().map(FileReadLimit::acquire);
     // SAFETY: a file object we created; the title keeps it open.
-    let file = &unsafe { &*request.source.cast::<Instance<File>>() }
-        .state
-        .file;
+    let file = unsafe { &*request.source.cast::<Instance<File>>() }.state.reader();
     let mut done = 0;
     loop {
         if done == out.len() {
@@ -1694,5 +1752,68 @@ mod queue_tests {
             .expect("small stream resumes once oversized finishes");
         assert_eq!(resumed.lane, 2);
         lanes.finish(&resumed, Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::io::AsRawHandle;
+
+    fn handle(file: &std::fs::File) -> usize {
+        file.as_raw_handle() as usize
+    }
+
+    /// larp-amd pull request 134: a worker reads through a handle of its
+    /// own, another thread through the one the title opened, and the bytes
+    /// read are the file's.
+    #[test]
+    fn workers_read_a_file_through_handles_of_their_own() {
+        let bytes: Vec<u8> = (0..1u32 << 16).map(|i| (i * 7 + i / 251) as u8).collect();
+        let path = std::env::temp_dir().join(format!("larp-dstorage-readers-{}.bin", std::process::id()));
+        std::fs::File::create(&path).unwrap().write_all(&bytes).unwrap();
+        let file = File::new(std::fs::File::open(&path).unwrap(), None);
+        let first = handle(&file.file);
+        let raw = Instance::create(Object::new("dstorage file", &FILE_VTABLE), file).cast::<Instance<File>>();
+        let at = raw as usize;
+        // SAFETY: the instance lives until `release` below.
+        let file = unsafe { &(*raw).state };
+        // Not a worker: the handle the title opened.
+        assert_eq!(handle(file.reader()), first);
+
+        let bytes = &bytes;
+        let readers: Vec<usize> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..2)
+                .map(|n| {
+                    s.spawn(move || {
+                        WORKER.set(Some(n));
+                        let own = handle(file.reader());
+                        assert_eq!(handle(file.reader()), own, "a worker keeps its handle");
+                        let request = Request {
+                            options: 0,
+                            destination: std::ptr::null_mut(),
+                            _page_offset: 0,
+                            destination_size: 4096,
+                            source: at as *const c_void,
+                            offset: 1000,
+                            source_size: 4096,
+                            intermediate_size: 0,
+                            tag: 0,
+                            name: std::ptr::null(),
+                        };
+                        let mut out = vec![0u8; 4096];
+                        read_into(&request, &mut out).unwrap();
+                        assert_eq!(out[..], bytes[1000..5096]);
+                        own
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(readers.iter().all(|&r| r != first));
+        assert_ne!(readers[0], readers[1]);
+        release(raw);
+        std::fs::remove_file(path).unwrap();
     }
 }
