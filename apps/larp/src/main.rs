@@ -167,8 +167,40 @@ enum Console {
     SeriesS,
 }
 
+/// perso: the process draws at the monitor's own DPI, as the `~ HIGHDPIAWARE`
+/// compatibility flag made it, before any window exists. Without it, at a
+/// desktop scale other than 100% Windows sizes the windows in scaled pixels
+/// and stretches what they show: the picture is composed by the desktop
+/// instead of shown as it is, and the borderless window could leave the
+/// screen's last column uncovered (a 1-pixel bar on the right at 125%).
+#[cfg(windows)]
+fn dpi_aware() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+        fn GetThreadDpiAwarenessContext() -> isize;
+        fn GetAwarenessFromDpiAwarenessContext(context: isize) -> i32;
+    }
+    /// `DPI_AWARENESS_CONTEXT_SYSTEM_AWARE`, what the flag gave.
+    const SYSTEM_AWARE: isize = -2;
+    // SAFETY: plain calls, before any window of the process is made.
+    let (set, awareness) = unsafe {
+        let set = SetProcessDpiAwarenessContext(SYSTEM_AWARE) != 0;
+        (set, GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()))
+    };
+    let how = match awareness {
+        0 => "not DPI aware: Windows scales its windows",
+        1 => "DPI aware (system)",
+        2 => "DPI aware (per monitor)",
+        _ => "of unknown DPI awareness",
+    };
+    tracing::info!(set_here = set, "dpi: the process is {how}");
+}
+
 fn main() -> Result<()> {
     larp_core::logging::init();
+    #[cfg(windows)]
+    dpi_aware();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

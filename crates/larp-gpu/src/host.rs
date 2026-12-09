@@ -15125,12 +15125,18 @@ fn switch_borderless(hwnd: HWND) {
         *WINDOWED.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Windowed { hwnd: hwnd.0 as usize, style, ex_style, placement, topmost: avoid_direct_flip });
         BORDERLESS_NOW.store(true, Ordering::Relaxed);
-        tracing::debug!(
+        // perso: said at info, with the window's size as made, to check it
+        // covers the monitor to the pixel (the borderless bar).
+        let mut made = windows::Win32::Foundation::RECT::default();
+        let _ = GetWindowRect(hwnd, &mut made);
+        tracing::info!(
             left = m.left,
             top = m.top,
             width = m.right - m.left,
             height = m.bottom - m.top,
-            "Alt+Enter: the window covers its monitor, without a frame"
+            window = format_args!("{}x{}", made.right - made.left, made.bottom - made.top),
+            direct_flip_avoided = avoid_direct_flip,
+            "borderless: the window covers its monitor, without a frame"
         );
     }
 }
