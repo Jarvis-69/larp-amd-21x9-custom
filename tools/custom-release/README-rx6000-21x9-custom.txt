@@ -9,7 +9,8 @@ INSTALL
 2. First back up your files: bin\larp.exe, bin\launch.ps1, options.ini
    and data\7952987A\settings.ini.
 3. Copy the content of this ZIP over the larp-amd 4.6.1 folder.
-4. In data\7952987A\settings.ini, adapt resolution (3440x1440 here) and language (fr here).
+4. In data\7952987A\settings.ini, adapt resolution (3440x1440 here). language (en here)
+   sets larp's menus; change it to your language if you like.
 5. At the first launch, all shaders are rebuilt: allow 20 to 40 minutes
    on the title screen. Later launches are quick.
 

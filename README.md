@@ -98,7 +98,7 @@ They are laid out as in the game folder:
 | [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, 16x anisotropy, `pipeline_wait = 8`, `game_taa = keep` |
 | [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | The game's graphics settings, which the F10 menu also changes |
 
-Adapt `resolution = 3440x1440` and `language = fr` to your screen and language.
+Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus in English; change it to your language if you like (`fr`, `de`, `pl`, `tr`, `zh-CN`, `zh-TW`). The game's own language does not come from these files.
 
 ## Visual settings: differences from larp-amd
 
@@ -154,7 +154,6 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Output resolution (`resolution`) | 3840x2160, the console's | 3440x1440, the screen's |
 | HUD placement (`hud_placement`) | centred in 16:9 | at the screen edges |
 | Window (`borderless`) | as it is | borderless fullscreen |
-| Language (`language`) | English | French |
 | Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
 Three settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off) and terrain shadows (0). All the others stay at `default`, as in larp-amd: sun shadows, reflections, lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
@@ -192,7 +191,8 @@ cargo build --release -p larp
 | [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | The stable + #134, #911, 16x anisotropy and per-pixel effects at the console's values |
 | [amd-4.6.1-test.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.2) | test | 2026-12-09 | Test 1 without the hidden cursor, with the balanced render (0.58), the console's sun shadows and the object detail distance at 1.5 |
 | [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
-| [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed. Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
+| [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed |
+| [amd-4.6.1-stable.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.3) | stable | 2026-12-09 | Stable 2 with larp's menus in English in the supplied `settings.ini` (`language = en`). Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
 
 A new feature first goes through a test version. It joins the stable one once played without trouble.
 
