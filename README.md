@@ -29,7 +29,7 @@ Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglag
 | larp-amd 4.6.1 | 25,2 | 25,2 |
 | + PR #832 à #835, #661, #720, #873 et #444 | 29,3 à 29,8 | 28,4 à 29,6 |
 | + rendu à 0,54 | 31,4 à 31,9 | 31,7 à 33,5 |
-| + #134, #911, anisotropie 16x, effets aux valeurs de la console | à mesurer | à mesurer |
+| Version test : + #134, #911, effets et ombres du soleil aux valeurs de la console, rendu équilibré (0,58) | à mesurer | à mesurer |
 
 Avec la génération d'images XeSS 2x, cela donne environ 63 FPS affichés (médiane), contre environ 50 avec larp-amd 4.6.1.
 
@@ -52,10 +52,9 @@ Pull requests de larp-amd intégrées, pas encore fusionnées dans la 4.6.1 :
 | [#134](https://github.com/iceboerg00/larp-amd/pull/134) | Les archives du jeu sont lues en parallèle, pour que la qualité HD arrive plus vite | SleepyYui |
 | [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Les boucles des shaders traduits sortent proprement à leur limite : moins de registres gaspillés sur AMD, donc des shaders plus rapides, surtout celui des ombres (gain mesuré sur une RX 6700 XT) | mahhnameisjeff |
 
-Patchs maison, dans le code :
+Patch maison, dans le code : **filtrage anisotrope relevé** (`LARP_ANISOTROPY`). Chaque filtre anisotrope que le jeu crée dans ses tables de descripteurs utilise au moins le nombre d'échantillons choisi, ici 16, le maximum. Les autres filtres ne changent pas.
 
-- **Curseur caché** sur l'image pendant le jeu à la manette.
-- **Filtrage anisotrope relevé** (`LARP_ANISOTROPY`) : chaque filtre que le jeu a fait anisotrope utilise au moins le nombre d'échantillons choisi, ici 16, le maximum. Les textures du sol et des routes sont plus nettes au loin. Les autres filtres ne changent pas.
+Effet limité pour l'instant : d'après le journal, le jeu déclare presque tous ses filtres anisotropes directement dans le code de ses shaders (environ 1 000 sur 65 000 filtres, surtout en 4x), et ceux-là ne sont que comptés.
 
 Clés maison ajoutées au lanceur `bin/launch.ps1`, à régler dans `options.ini` :
 
@@ -73,14 +72,14 @@ Ils sont rangés comme dans le dossier du jeu :
 | Dans ce dépôt | Rôle |
 |---|---|
 | [`bin/launch.ps1`](bin/launch.ps1) | Le lanceur de larp-amd 4.6.1, avec les clés maison |
-| [`options.ini`](options.ini) | Les options de lancement : 60 images par seconde au plus, génération d'images XeSS 2x, rendu à 0,54, anisotropie 16x, `pipeline_wait = 8`, `game_taa = keep` |
+| [`options.ini`](options.ini) | Les options de lancement : 60 FPS au plus, génération d'images XeSS 2x, anisotropie 16x, `pipeline_wait = 8`, `game_taa = keep` |
 | [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | Les réglages graphiques du jeu, que le menu F10 modifie aussi |
 
 Les réglages du jeu en bref :
 
-- **Image** : agrandisseur FSR en mode équilibré, mais rendu forcé à 0,54 de la définition (environ 1856x784) par `upscaler_scale`, netteté 0,5. La génération d'images XeSS 2x (`xess_fg = 2`) remplace celle du menu.
-- **Relevés pour la qualité** : ombres du soleil en ultra, textures HD chargées plus vite (`max_tex_upgrades_per_frame = 40` au lieu de 5, `tex_lod_scale_global = 1.5`), objets lointains (imposteurs) en high.
-- **Aux valeurs de la console** : diffusion sous la peau, relief des surfaces (POM), transmission de la lumière, voitures en haute définition, distance de détail.
+- **Image** : agrandisseur FSR en mode équilibré, soit un rendu à 0,58 de la définition (environ 2000x832), netteté 0,5. La génération d'images XeSS 2x (`xess_fg = 2`) remplace celle du menu.
+- **Relevés pour la qualité** : textures HD chargées plus vite (`max_tex_upgrades_per_frame = 40` au lieu de 5, `tex_lod_scale_global = 1.5`), objets lointains (imposteurs) en high.
+- **Aux valeurs de la console** : ombres du soleil, diffusion sous la peau, relief des surfaces (POM), transmission de la lumière, voitures en haute définition, distance de détail.
 - **Baissés pour la fluidité** : ombres locales, particules, volumétrie, tessellation, décalques, miroirs, fourrure, cheveux et herbe. Les ombres dynamiques en ray tracing sont coupées, car elles coûtent très cher.
 - **Écran** : plein écran sans bordure, HUD aux bords de l'écran. `resolution = 3440x1440` et `language = fr` sont à adapter à votre écran et à votre langue.
 
