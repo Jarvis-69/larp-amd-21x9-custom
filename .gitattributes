@@ -2,3 +2,8 @@
 # Keep cache keys stable across Git checkout settings.
 crates/larp-shader/src/**/*.rs text eol=lf
 crates/larp-gpu/src/shader_cache.rs text eol=lf
+
+# Fichiers du dossier du jeu (fork rx6000-21x9-custom) : gardés en LF, comme dans la release.
+/bin/launch.ps1 text eol=lf
+/options.ini text eol=lf
+/data/** text eol=lf
