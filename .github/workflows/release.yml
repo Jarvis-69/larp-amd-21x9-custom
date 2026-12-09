@@ -1,0 +1,59 @@
+# Release automatique du fork. Une étiquette amd-<version>-test.N (sur main) ou
+# amd-<version>-stable.N (sur stable) poussée sur GitHub compile le code de l'étiquette,
+# fait le ZIP et publie la release. Côté PC : tools/custom-release/publier.ps1.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'amd-*-test.*'
+      - 'amd-*-stable.*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      LARP_RELEASE_VERSION: ${{ github.ref_name }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Code de l'étiquette
+        uses: actions/checkout@v5
+
+      - name: Rust, à la version de rust-toolchain.toml
+        shell: pwsh
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --target x86_64-pc-windows-msvc --component rustfmt --component clippy
+          rustc --version
+          cargo --version
+
+      - name: DXC 1.9.2602, le compilateur de shaders du build testé
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip' -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e') { throw "DXC : empreinte inattendue $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP 'dxc'
+          Expand-Archive $zip $dir
+          $dxc = Join-Path $dir 'bin\x64\dxc.exe'
+          "DXC $((Get-Item $dxc).VersionInfo.ProductVersion)"
+          Add-Content -Path $env:GITHUB_ENV -Value "DXC=$dxc"
+
+      - name: Compilation
+        shell: pwsh
+        run: cargo build --release -p larp --locked
+
+      - name: ZIP et release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/custom-release/ci-release.ps1 -Tag $env:LARP_RELEASE_VERSION
