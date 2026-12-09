@@ -22,18 +22,18 @@ Ce n'est pas une version officielle. Si vous signalez un problème à larp-amd o
 
 ## Ce que ça donne
 
-Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, le temps par image est ramené à 7 000 objets dessinés par image (environ 0,78 ms par millier d'objets).
+Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, les FPS sont ramenés à une même charge de 7 000 objets dessinés par image. Ce sont les FPS calculés par la carte, avant la génération d'images.
 
-| Version | Temps par image, à charge égale | Images calculées par seconde (médiane) |
+| Version | FPS à charge égale | FPS médians de la partie |
 |---|---|---|
-| larp-amd 4.6.1 | 39,7 ms | 25,2 |
-| + PR #832 à #835, #661, #720, #873 et #444 | 33,6 à 34,1 ms | 28,4 à 29,6 |
-| + rendu à 0,54 | 31,3 à 31,8 ms | 31,7 à 33,5 |
+| larp-amd 4.6.1 | 25,2 | 25,2 |
+| + PR #832 à #835, #661, #720, #873 et #444 | 29,3 à 29,8 | 28,4 à 29,6 |
+| + rendu à 0,54 | 31,4 à 31,9 | 31,7 à 33,5 |
 | + #134, #911, anisotropie 16x, effets aux valeurs de la console | à mesurer | à mesurer |
 
-Avec la génération d'images XeSS 2x, cela donne environ 63 images affichées par seconde (médiane), contre environ 50 avec larp-amd 4.6.1.
+Avec la génération d'images XeSS 2x, cela donne environ 63 FPS affichés (médiane), contre environ 50 avec larp-amd 4.6.1.
 
-En ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 images par seconde : c'est la limite de la carte.
+En ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 FPS : c'est la limite de la carte.
 
 ## Ce qui change dans le moteur
 
@@ -50,20 +50,19 @@ Pull requests de larp-amd intégrées, pas encore fusionnées dans la 4.6.1 :
 | [#873](https://github.com/iceboerg00/larp-amd/pull/873) | Boucles de ray tracing plafonnées et gardes contre les blocages de la carte | shadow9owo |
 | [#444](https://github.com/iceboerg00/larp-amd/pull/444) | Plus de textures périmées après une réinitialisation du rendu | TibixDev |
 | [#134](https://github.com/iceboerg00/larp-amd/pull/134) | Les archives du jeu sont lues en parallèle, pour que la qualité HD arrive plus vite | SleepyYui |
-| [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Les boucles des shaders traduits sortent proprement à leur limite : moins de registres gaspillés sur AMD, environ 1,3 ms de moins par image sur une RX 6700 XT, surtout sur le shader des ombres | mahhnameisjeff |
+| [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Les boucles des shaders traduits sortent proprement à leur limite : moins de registres gaspillés sur AMD, donc des shaders plus rapides, surtout celui des ombres (gain mesuré sur une RX 6700 XT) | mahhnameisjeff |
 
 Patchs maison, dans le code :
 
-- **Maintien de la distance de détail** : le jeu remet `lod_scale` à 1 au démarrage, et ce patch garde la valeur choisie. Il est repris de [larpcity/larp#1937](https://github.com/larpcity/larp/pull/1937).
 - **Curseur caché** sur l'image pendant le jeu à la manette.
-- **Filtrage anisotrope minimal** (`LARP_ANISOTROPY`) : il rend plus nettes au loin les textures du sol et des routes. Seuls les filtres que le jeu a déjà faits anisotropes sont relevés.
+- **Filtrage anisotrope relevé** (`LARP_ANISOTROPY`) : chaque filtre que le jeu a fait anisotrope utilise au moins le nombre d'échantillons choisi, ici 16, le maximum. Les textures du sol et des routes sont plus nettes au loin. Les autres filtres ne changent pas.
 
 Clés maison ajoutées au lanceur `bin/launch.ps1`, à régler dans `options.ini` :
 
 | Clé | Valeurs | Effet |
 |---|---|---|
 | `upscaler_scale` | `default`, ou de 0.33 à 1 | Échelle de rendu fine, entre les paliers du menu F10 |
-| `anisotropy` | `default`, 2, 4, 8 ou 16 | Filtrage anisotrope minimal |
+| `anisotropy` | `default`, 2, 4, 8 ou 16 | Nombre d'échantillons au moins utilisé par les filtres anisotropes du jeu : 16 les met tous au maximum |
 | `card_times` | `off` ou `on` | Mesure du temps de la carte par partie de l'image, dans le journal |
 | `virtual_hud` | `off` ou `on` | HUD virtuel expérimental de #661 (il réinitialise le rendu vers 30 s) |
 
@@ -113,7 +112,7 @@ cargo build --release -p larp
 
 | Version | Type | Date | Contenu |
 |---|---|---|---|
-| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, maintien du LOD et curseur caché. Code dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) |
+| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PR #832 à #835, #661, #720, #873 et #444, curseur caché à la manette. Code dans la branche [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) |
 | [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | La stable + #134, #911, anisotropie 16x et effets par pixel aux valeurs de la console |
 
 Une nouveauté passe d'abord par une version test. Elle rejoint la stable une fois jouée sans souci.

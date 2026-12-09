@@ -15,7 +15,7 @@ INSTALLATION
 
 CONTENU
 - bin\larp.exe : larp-amd 4.6.1 + PR #832, #833, #834, #835, #661, #720, #873, #444, #134
-  et #911, + patchs maison (maintien du LOD, curseur caché à la manette, anisotropie minimale).
+  et #911, + patchs maison (curseur caché à la manette, filtrage anisotrope relevé à 16x).
 - bin\shader-replace\ : les shaders de remplacement compilés avec cette version.
 - bin\launch.ps1 : le lanceur, avec les clés upscaler_scale, anisotropy, card_times et virtual_hud.
 - options.ini : XeSS 2x, rendu à 0,54, anisotropie 16x, pipeline_wait 8, game_taa keep.
