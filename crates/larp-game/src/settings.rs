@@ -68,6 +68,10 @@ pub enum Target {
     /// The title's lens flares (`larp_hle::screenfx`): 0 left out, 1 as
     /// the title draws them.
     LensFlares,
+    /// perso: the title's texture streaming lowering rising textures while
+    /// the camera moves fast (`larp_hle::speedtex`): 0 not lowered, 1 as
+    /// the title does it.
+    TextureSpeedDrop,
     /// Mouse and keyboard as in Darner (`larp_hle` `gameinput::mnk`): 0 off, 1 on.
     DarnerMouse,
     /// Experimental radar placement on native ultrawide output
@@ -104,7 +108,11 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
-            Target::DepthOfField | Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
+            Target::DepthOfField
+            | Target::Vignette
+            | Target::FilmGrain
+            | Target::LensFlares
+            | Target::TextureSpeedDrop => Some("on"),
             Target::DarnerMouse => Some("off"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
@@ -131,6 +139,7 @@ impl Target {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::TextureSpeedDrop
             | Target::DarnerMouse
             | Target::HudPlacement
             | Target::HudScale
@@ -501,6 +510,17 @@ pub const SETTINGS: &[Setting] = &[
         label: "Lens flares",
         about: "Experimental: the streaks and rings bright lights and the sun leave as if through a camera's lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::LensFlares,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    // perso: the title's streaming lowers rising textures at speed.
+    Setting {
+        key: "texture_speed_drop",
+        page: Page::Picture,
+        label: "Textures lowered at speed",
+        about: "While the camera moves fast (driving, flying), the title stops raising textures to finer levels and lowers the ones on their way up. Off keeps them rising, so HD arrives while moving, for more streaming. Game build 1.0.2.1 only.",
+        target: Target::TextureSpeedDrop,
         choices: SWITCH,
         when: When::Now,
         env: None,
