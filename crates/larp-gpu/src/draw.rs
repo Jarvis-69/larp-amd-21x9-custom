@@ -506,6 +506,8 @@ pub(crate) struct State {
     /// `used_pipeline` + `keep` mutex locks on repeat PSO binds in one list).
     kept_pipelines_list: u64,
     kept_pipelines: crate::host::FastSet<usize>,
+    /// Cached `(list_id, HEAP_STRUCTURES_GEN)` for `rt::heap_structures_cached`.
+    rt_heap_ok: (u64, u64),
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -2301,6 +2303,7 @@ impl State {
             input_copies,
             kept_pipelines_list,
             kept_pipelines,
+            rt_heap_ok,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2373,6 +2376,7 @@ impl State {
         input_copies.reuse();
         *kept_pipelines_list = 0;
         kept_pipelines.reuse();
+        *rt_heap_ok = (0, 0);
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3308,7 +3312,9 @@ impl State {
             }
             // Structures it picks from the view heap: kept for the list, or the dispatch is
             // dropped before the host side is ready.
-            if stage.heap_structures && !crate::rt::heap_structures(list, &stage.shader.hash) {
+            if stage.heap_structures
+                && !crate::rt::heap_structures_cached(list, &stage.shader.hash, &mut self.rt_heap_ok)
+            {
                 return false;
             }
             // A program that reads title memory by address and traces no host structure walks
