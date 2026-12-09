@@ -91,7 +91,12 @@ if ($localTags -contains $tag) {
     Invoke-Git tag -a $tag -F $message | Out-Null
     Remove-Item $message
 }
-if (-not $Interactif) {
+if ($Interactif) {
+    # Rouvre la connexion même si l'environnement hérité la coupait.
+    foreach ($v in 'GCM_INTERACTIVE', 'GCM_GUI_PROMPT', 'GIT_TERMINAL_PROMPT') {
+        if (Test-Path "Env:$v") { Remove-Item "Env:$v" }
+    }
+} else {
     $env:GCM_INTERACTIVE = 'never'
     $env:GIT_TERMINAL_PROMPT = '0'
 }
