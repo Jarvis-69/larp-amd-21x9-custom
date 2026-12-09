@@ -1,3 +1,7 @@
+// Host candidate stop: each candidate loop also ends after 4095 candidates, the same way the loop ends when
+// Proceed() is done (the committed state as it stands, no cap flag, so the code after the walk takes the ray
+// as it would a finished one). A host pass is a candidate, not a node visit, so the console's own stop (kept
+// below, unchanged) let one ray run far longer here than on the console: a GPU hang (3592426e3e9142d8).
 // 08e50a381bf0a55d, compute: RaytraceVBuffer_RayBinning_ShaderBinning_Shared, the V-buffer of traced
 // hits (32-bit node-test form, no far structure).
 //
@@ -122,16 +126,7 @@ uint rt_triangle(uint copy, uint geometry, uint primitive)
         return RT_NONE;
     return copy + 4u * (geometries + 2u) + 36u * (first.x + primitive);
 }
-// Adds the active lanes where `lanes` holds to counter `i`, once a wave.
-void rt_count(uint i, bool lanes)
-{
-    uint n = WaveActiveCountBits(lanes);
-    if (WaveIsFirstLane() && n != 0u)
-    {
-        uint was;
-        rt_counts.InterlockedAdd(RT_COUNTS_AT + 4u * i, n, was);
-    }
-}
+#include "rt_position_counts.hlsli"
 cbuffer _63_65 : register(b0, space0)
 {
     float4 _65_m0[5] : packoffset(c0);
@@ -776,12 +771,18 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq;
+                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                             rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
                                             while (rq.Proceed())
                                             {
                                                 // The title's stop (console 0x1E4C, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
+                                                // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                                if (rq1_n >= 4095u)
+                                                {
+                                                    rq.Abort();
+                                                    break;
+                                                }
                                                 if (_1005 <= rq1_n)
                                                 {
                                                     rq.Abort();
@@ -2482,12 +2483,18 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq;
+                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                             rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
                                             while (rq.Proceed())
                                             {
                                                 // The title's stop (console 0x35B4, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
+                                                // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                                if (rq2_n >= 4095u)
+                                                {
+                                                    rq.Abort();
+                                                    break;
+                                                }
                                                 if (_1005 <= rq2_n)
                                                 {
                                                     rq.Abort();
@@ -5262,12 +5269,18 @@ void comp_main()
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> rq;
+                                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 rq.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
                                                 while (rq.Proceed())
                                                 {
                                                     // The title's stop (console 0x61B4, v_cmp_le_u32 s67, v31; s67 = cb +0x1AC, _1005): a lane whose count has
                                                     // reached the cap leaves the walk with its committed state.
+                                                    // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                                    if (rq3_n >= 4095u)
+                                                    {
+                                                        rq.Abort();
+                                                        break;
+                                                    }
                                                     if (_1005 <= rq3_n)
                                                     {
                                                         rq.Abort();

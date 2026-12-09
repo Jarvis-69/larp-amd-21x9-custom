@@ -225,12 +225,16 @@ pub(crate) fn piece_back(pool: Pool, place: Place, bytes: u64) {
 
 /// Counts `bytes` at `place` into `pool` until the host destroys `object`.
 fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
+    if place == Place::Card {
+        crate::vramtrace::counted(bytes);
+    }
     let tag = Box::into_raw(Box::new(Tag { methods: &METHODS, refs: AtomicU32::new(1), pool, place, bytes }));
     // SAFETY: a COM object of ours, its first field its method table; the
     // `IUnknown` made here owns the reference it was made with.
     let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
     // Counted first: the host may release the tag at once on a refusal.
     add(pool, place, bytes);
+    crate::residency::set(object, pool, place);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own and releases it when it destroys the object.
     if let Err(e) = unsafe { object.SetPrivateDataInterface(&KEY, &unknown) } {
@@ -432,7 +436,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
     );
     tracing::debug!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
+         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
         mb(card),
         list(Place::Card),
@@ -465,6 +469,11 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             0 => String::new(),
             n => format!("; {n} objects not counted (they took no private data)"),
         },
+        match crate::residency::counts() {
+            (0, 0) => String::new(),
+            (set, failed) => format!("; residency priority set on {set} objects ({failed} refused)"),
+        },
         crate::cardmem::line(&a, kept)
     );
+    tracing::info!("the layer's heaps of placed buffers, MB: {}", crate::heaps::line());
 }

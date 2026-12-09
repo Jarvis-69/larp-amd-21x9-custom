@@ -123,6 +123,12 @@ pub(crate) struct Shadow {
     /// Of the fed heap: the host heap `buffer` is placed over, for buffers
     /// of the same bytes on another element grid ([`Shadow::on_element`]).
     lines: Option<Lines>,
+    /// Of the fed heap: the CPU mapping of `buffer`, where the feed writes the
+    /// title's bytes (0: not mapped, and the feed stages them through upload
+    /// arenas and copies them up the copy queue instead). The mapping is of
+    /// the card's memory over a resizable BAR: write-combined, so it is
+    /// written and never read ([`crate::perf_flags::fed_gpu_upload`]).
+    fed_mapped: usize,
     /// Of such a copy: a buffer object the CPU writes and the GPU only
     /// reads (`crate::bufobj`). Shaped as the copy of memory the GPU owns,
     /// but its truth is title memory, whose bytes go up to it at its first
@@ -1957,6 +1963,7 @@ impl Shadow {
             pieces: false,
             fed: false,
             lines: None,
+            fed_mapped: 0,
             uploaded: None,
             readback: None,
             held: Default::default(),
@@ -1998,8 +2005,8 @@ impl Shadow {
     /// console, and it is not zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
-            let buffer = host()?.uav_buffer_from(&heap, offset, size).filter(|buffer| crate::poolheap::hold(buffer, &heap));
+        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset, generation)| {
+            let buffer = host()?.uav_buffer_from(&heap, offset, size).filter(|buffer| crate::poolheap::hold(buffer, &heap, generation));
             if buffer.is_none() {
                 crate::poolheap::refused();
             }
@@ -2056,7 +2063,22 @@ impl Shadow {
     /// the copies of memory the GPU owns.
     fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let (buffer, heap) = host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?;
+        let host = host()?;
+        // Mapped, in a GPU upload heap where the CPU writes the bytes where the
+        // shaders read them: the feed's copies and the copy queue's fence that
+        // every submission's graphics queue waits on go away whole
+        // (`crate::perf_flags::fed_gpu_upload`). Else the card's memory that
+        // nothing maps, and the feed stages and copies the bytes up.
+        let mut fed_mapped = 0usize;
+        let (buffer, heap) = if crate::perf_flags::fed_gpu_upload()
+            && let Some((buffer, heap, data)) =
+                host.fed_buffer_in_gpu_upload_heap(crate::hostmem::Pool::FedHeap, size, LEAD)
+        {
+            fed_mapped = data as usize;
+            (buffer, heap)
+        } else {
+            host.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?
+        };
         crate::host::name(&buffer, || format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2064,8 +2086,15 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.fed = true;
+        shadow.fed_mapped = fed_mapped;
         shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()) });
         Some(shadow)
+    }
+
+    /// Of the fed heap: the CPU mapping of its card buffer where the feed
+    /// writes the title's bytes, if it is mapped (`crate::heapfeed`).
+    pub(crate) fn fed_mapped(&self) -> Option<*mut u8> {
+        (self.fed_mapped != 0).then_some(self.fed_mapped as *mut u8)
     }
 
     /// Whether the copy's bytes can be had in a buffer on another element
@@ -3783,6 +3812,17 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     sends: Vec::new(),
     staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
 });
+
+pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    let released = match OWNED_SENDS.try_lock() {
+        Ok(mut sends) => sends.staging.trim(finished, now),
+        Err(_) => return,
+    };
+    if !released.is_empty() {
+        tracing::debug!(arenas = released.len(), "buffer objects: released idle upload arenas");
+    }
+}
+
 /// Whether [`OWNED_SENDS`] may hold any (asked at every submission).
 static OWNED_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

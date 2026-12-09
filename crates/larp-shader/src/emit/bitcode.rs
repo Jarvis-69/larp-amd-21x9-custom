@@ -17,6 +17,7 @@ pub(crate) struct Ty(u32);
 enum TypeDef {
     Void,
     Int(u32),
+    Half,
     Float,
     Double,
     /// Pointee and address space.
@@ -45,6 +46,9 @@ struct Global {
     space: u32,
     /// An internal constant with this initialiser (a constant table).
     init: Option<u32>,
+    /// With `init`: an internal variable the program writes (each thread's own, as HLSL's
+    /// `static`), not a constant.
+    mutable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -96,6 +100,7 @@ pub(crate) enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
+    FpTrunc = 7,
     Bitcast = 11,
 }
 
@@ -156,10 +161,14 @@ enum Op {
     CmpXchg(V, V, V),
 }
 
+/// LLVM 3.7 FastMathFlags bit for `arcp` (allow reciprocal on `fdiv`).
+pub(crate) const FMF_ARCP: u8 = 1 << 4;
+
 #[derive(Debug, Clone)]
 struct Inst {
     ty: Ty,
     op: Op,
+    flags: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -205,9 +214,14 @@ enum MdDef {
 
 #[derive(Default)]
 pub(crate) struct Module {
+    /// Bounds established by the host's descriptor ABI. These facts apply
+    /// only to the SSA results explicitly recorded by the lowering.
+    host_bounds: HashMap<V, u32>,
     types: Vec<TypeDef>,
     type_ids: HashMap<TypeDef, u32>,
     consts: Vec<(Ty, Const)>,
+    /// IDs of small i32 constants, including the common DXIL opcodes.
+    small_i32: Vec<Option<V>>,
     const_ids: HashMap<(Ty, Const), u32>,
     globals: Vec<Global>,
     funcs: Vec<Func>,
@@ -234,6 +248,9 @@ impl Module {
     }
     pub fn int(&mut self, bits: u32) -> Ty {
         self.ty(TypeDef::Int(bits))
+    }
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
     }
     pub fn float(&mut self) -> Ty {
         self.ty(TypeDef::Float)
@@ -275,8 +292,18 @@ impl Module {
         self.constant(ty, Const::Int(v))
     }
     pub fn i32(&mut self, v: u32) -> V {
+        if let Some(Some(id)) = self.small_i32.get(v as usize) {
+            return *id;
+        }
         let t = self.int(32);
-        self.int_const(t, i64::from(v as i32))
+        let id = self.int_const(t, i64::from(v as i32));
+        if v < 256 {
+            if self.small_i32.is_empty() {
+                self.small_i32.resize(256, None);
+            }
+            self.small_i32[v as usize] = Some(id);
+        }
+        id
     }
     pub fn i8(&mut self, v: u8) -> V {
         let t = self.int(8);
@@ -305,11 +332,71 @@ impl Module {
         self.constant(ty, Const::Aggregate(ids))
     }
 
+    pub(super) fn host_u32_bound(&mut self, value: V, maximum: u32) {
+        if let V::Inst(_) = value {
+            self.host_bounds
+                .entry(value)
+                .and_modify(|v| *v = (*v).min(maximum))
+                .or_insert(maximum);
+        }
+    }
+
+    /// Inclusive unsigned bound for a dword offset. Limit the walk through
+    /// the expression tree, and take the full range where arithmetic may wrap.
+    pub(super) fn u32_upper_bound(&self, value: V, depth: u8) -> u32 {
+        if let Some(k) = self.int_value(value) {
+            return k as u32;
+        }
+        let V::Inst(i) = value else { return u32::MAX };
+        if let Some(&known) = self.host_bounds.get(&value) {
+            return known;
+        }
+        if depth == 0 {
+            return u32::MAX;
+        }
+        let bound = |v| self.u32_upper_bound(v, depth - 1);
+        let literal = |v| self.int_value(v).map(|k| k as u32);
+        match &self.insts[i as usize].op {
+            Op::Bin(op, a, b) => {
+                let (a, b) = (*a, *b);
+                match op {
+                    Bin::LShr => literal(b).filter(|&s| s < 32).map_or(u32::MAX, |s| bound(a) >> s),
+                    Bin::Shl => literal(b).filter(|&s| s < 32).map_or(u32::MAX, |s| bound(a).saturating_mul(1 << s)),
+                    Bin::And => literal(b).or_else(|| literal(a)).unwrap_or(u32::MAX),
+                    Bin::Add => bound(a).saturating_add(bound(b)),
+                    Bin::Mul => bound(a).saturating_mul(bound(b)),
+                    _ => u32::MAX,
+                }
+            }
+            Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.binary.i32"
+                && args.len() == 3 && literal(args[0]) == Some(40) => {
+                literal(args[2]).or_else(|| literal(args[1])).unwrap_or(u32::MAX)
+            }
+            Op::Select(_, yes, no) => bound(*yes).max(bound(*no)),
+            Op::Cast(Cast::ZExt, x) => match self.types[self.type_of(*x).0 as usize] {
+                TypeDef::Int(bits) if bits < 32 => (1 << bits) - 1,
+                _ => u32::MAX,
+            },
+            _ => u32::MAX,
+        }
+    }
+
     /// The value of an integer constant; `None` for anything else.
     pub fn int_value(&self, v: V) -> Option<i64> {
         match v {
             V::Const(i) => match self.consts[i as usize].1 {
                 Const::Int(x) => Some(x),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The value of an f32 constant; `None` for anything else.
+    pub fn float_value(&self, v: V) -> Option<f32> {
+        match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Float(bits) => Some(f32::from_bits(bits)),
                 _ => None,
             },
             _ => None,
@@ -372,6 +459,7 @@ impl Module {
             ptr,
             space,
             init: None,
+            mutable: false,
         });
         V::Global(self.globals.len() as u32 - 1)
     }
@@ -385,6 +473,16 @@ impl Module {
         let g = self.global(name, ty, 0);
         if let V::Global(n) = g {
             self.globals[n as usize].init = Some(i);
+        }
+        g
+    }
+
+    /// An internal variable initialised with the constant `init`, each thread's own (HLSL's
+    /// `static`): the program loads and stores it; the driver keeps it in a register.
+    pub fn private_global(&mut self, name: &str, init: V) -> V {
+        let g = self.constant_global(name, init);
+        if let V::Global(n) = g {
+            self.globals[n as usize].mutable = true;
         }
         g
     }
@@ -412,8 +510,12 @@ impl Module {
     }
 
     fn push(&mut self, block: usize, ty: Ty, op: Op) -> V {
+        self.push_flags(block, ty, op, 0)
+    }
+
+    fn push_flags(&mut self, block: usize, ty: Ty, op: Op, flags: u8) -> V {
         let i = self.insts.len() as u32;
-        self.insts.push(Inst { ty, op });
+        self.insts.push(Inst { ty, op, flags });
         // Terminators are kept apart, so a block can still grow at its end.
         self.blocks[block].body.push(i);
         V::Inst(i)
@@ -422,6 +524,11 @@ impl Module {
     pub fn bin(&mut self, block: usize, op: Bin, a: V, b: V) -> V {
         let ty = self.type_of(a);
         self.push(block, ty, Op::Bin(op, a, b))
+    }
+
+    pub fn bin_flags(&mut self, block: usize, op: Bin, a: V, b: V, flags: u8) -> V {
+        let ty = self.type_of(a);
+        self.push_flags(block, ty, Op::Bin(op, a, b), flags)
     }
     pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
         self.push(block, to, Op::Cast(op, v))
@@ -442,6 +549,17 @@ impl Module {
         };
         self.push(block, ty, Op::Extract(agg, index))
     }
+    /// Reusing a declaration also skips interning its function and pointer types.
+    /// On a signature mismatch the caller still interns both types in the original order.
+    pub fn matches_op(&self, func: V, ret: Ty, opcode_ty: Ty, args: &[V]) -> bool {
+        let V::Func(f) = func else { return false };
+        let TypeDef::Func(r, params) = &self.types[self.funcs[f as usize].ty.0 as usize] else {
+            return false;
+        };
+        *r == ret && params.len() == args.len() + 1 && params[0] == opcode_ty
+            && params[1..].iter().copied().eq(args.iter().map(|&a| self.type_of(a)))
+    }
+
     pub fn call(&mut self, block: usize, f: V, args: Vec<V>) -> V {
         let V::Func(i) = f else {
             panic!("call of a non-function")
@@ -457,6 +575,7 @@ impl Module {
         self.insts.push(Inst {
             ty,
             op: Op::Phi(Vec::new()),
+            flags: 0,
         });
         self.blocks[block].phis.push(i);
         V::Inst(i)
@@ -555,6 +674,81 @@ impl Module {
             });
         }
         live
+    }
+
+    /// The blocks block `b` branches to.
+    fn successors(&self, b: usize) -> Succs {
+        successors(self.blocks[b].term)
+    }
+
+    /// `LARP_JOIN_EDGES` (on by default on Windows, `super::join_edges`): a block with no phi
+    /// and no instruction that only jumps on (the lowering gives every forward edge into a
+    /// join a block of its own, for what it computes on that edge, and most stay empty) is
+    /// left out: the block before it goes straight on and the target's phis name that block.
+    /// A loop whose exits all lead to one join then has one exit block, as DXC's code has, not
+    /// one empty block per exit, which the AMD compiler joined behind per-lane flags. Not
+    /// where the block before already reaches the target (its two sides would be one block
+    /// with two values), nor for the entry. Exact: no instruction moves. A block left out
+    /// keeps no way in, so [`Self::write`] (blocks reached from the entry) leaves it out.
+    /// Ported from cool_fox 1e316adbe.
+    pub fn skip_empty_edges(&mut self) {
+        let n = self.blocks.len();
+        let reached = {
+            let mut seen = vec![false; n];
+            let mut stack = Vec::new();
+            if n > 0 {
+                seen[0] = true;
+                stack.push(0usize);
+            }
+            while let Some(b) = stack.pop() {
+                for &s in self.successors(b).iter() {
+                    if !seen[s] {
+                        seen[s] = true;
+                        stack.push(s);
+                    }
+                }
+            }
+            seen
+        };
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for b in (0..n).filter(|&b| reached[b]) {
+            for &s in self.successors(b).iter() {
+                preds[s].push(b);
+            }
+        }
+        for t in 1..n {
+            if !reached[t] || !self.blocks[t].phis.is_empty() || !self.blocks[t].body.is_empty() {
+                continue;
+            }
+            let Some(Term::Br(target)) = self.blocks[t].term else {
+                continue;
+            };
+            let [p] = preds[t][..] else { continue };
+            if target == t || p == t || self.successors(p).contains(&target) {
+                continue;
+            }
+            let to = |x: usize| if x == t { target } else { x };
+            self.blocks[p].term = match self.blocks[p].term {
+                Some(Term::Br(x)) => Some(Term::Br(to(x))),
+                Some(Term::CondBr(c, x, y)) => Some(Term::CondBr(c, to(x), to(y))),
+                other => other,
+            };
+            for &id in &self.blocks[target].phis {
+                if let Op::Phi(incoming) = &mut self.insts[id as usize].op {
+                    for (_, from) in incoming.iter_mut() {
+                        if *from == t {
+                            *from = p;
+                        }
+                    }
+                }
+            }
+            // (no way in: not written)
+            preds[t].clear();
+            if let Some(k) = preds[target].iter().position(|&q| q == t) {
+                preds[target][k] = p;
+            }
+            self.blocks[t].term = Some(Term::Ret);
+        }
     }
 
     /// Gives every loop one latch ([`Self::split_shared_latches`],
@@ -896,6 +1090,7 @@ impl Module {
         for t in &self.types {
             match t {
                 TypeDef::Void => w.record(2, &[]),
+                TypeDef::Half => w.record(10, &[]),
                 TypeDef::Float => w.record(3, &[]),
                 TypeDef::Double => w.record(4, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
@@ -925,7 +1120,12 @@ impl Module {
         w.record(
             3,
             &chars(
-                "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
+                if self.type_ids.contains_key(&TypeDef::Half) {
+                    // DXIL native low precision uses natural 8- and 16-bit alignment.
+                    "e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"
+                } else {
+                    "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
+                },
             ),
         );
         let first_const = (self.globals.len() + self.funcs.len()) as u64;
@@ -934,7 +1134,7 @@ impl Module {
             // + 1, linkage (external 0, internal 3), log2 alignment + 1,
             // section]
             let (constant, init, linkage) = match g.init {
-                Some(i) => (1, first_const + u64::from(i) + 1, 3),
+                Some(i) => (u64::from(!g.mutable), first_const + u64::from(i) + 1, 3),
                 None => (0, 0, 0),
             };
             w.record(
@@ -1157,7 +1357,13 @@ impl Module {
                     u64::from(inst_id - a)
                 };
                 match &inst.op {
-                    Op::Bin(op, a, b) => w.record(2, &[rel(*a), rel(*b), *op as u64]),
+                    Op::Bin(op, a, b) => {
+                        if inst.flags != 0 {
+                            w.record(2, &[rel(*a), rel(*b), *op as u64, u64::from(inst.flags)]);
+                        } else {
+                            w.record(2, &[rel(*a), rel(*b), *op as u64]);
+                        }
+                    }
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),
                     Op::Select(c, t, f) => w.record(29, &[rel(*t), rel(*f), rel(*c)]),
@@ -1386,6 +1592,79 @@ impl Writer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn address_bounds_keep_wrapping_offsets() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let word = m.int(32);
+        let x = m.undef(word);
+        let mask = m.i32(0xff);
+        let two = m.i32(2);
+        let bias = m.i32(12);
+        let byte = m.bin(b, Bin::And, x, mask);
+        let scaled = m.bin(b, Bin::Shl, byte, two);
+        let end = m.bin(b, Bin::Add, scaled, bias);
+        assert_eq!(m.u32_upper_bound(end, 5), 255 * 4 + 12);
+        let negative = m.i32(u32::MAX - 3);
+        let may_wrap = m.bin(b, Bin::Add, byte, negative);
+        let arbitrary = m.bin(b, Bin::Shl, x, two);
+        for unknown in [x, may_wrap, arbitrary] {
+            assert_eq!(m.u32_upper_bound(unknown, 5), u32::MAX);
+        }
+        assert_eq!(m.u32_upper_bound(end, 1), u32::MAX);
+        let shift = m.bin(b, Bin::Xor, x, mask);
+        m.host_u32_bound(shift, 128);
+        let sum = m.bin(b, Bin::Add, scaled, shift);
+        assert_eq!(m.u32_upper_bound(sum, 5), 255 * 4 + 128);
+        let product = m.bin(b, Bin::Mul, byte, shift);
+        assert_eq!(m.u32_upper_bound(product, 5), 255 * 128);
+    }
+
+    #[test]
+    fn empty_edge_blocks_are_left_out() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let void = m.void();
+        let fty = m.func_ty(i32t, vec![i32t, i32t]);
+        let f = m.function("dx.op.synthetic", fty, Some(Attr::ReadNone), false);
+        let main_ty = m.func_ty(void, vec![]);
+        m.function("main", main_ty, None, true);
+        let (b0, e1, b2, e2, j, e3, k) = (
+            m.new_block(),
+            m.new_block(),
+            m.new_block(),
+            m.new_block(),
+            m.new_block(),
+            m.new_block(),
+            m.new_block(),
+        );
+        let (zero, one) = (m.i32(0), m.i32(1));
+        let c = m.cmp(b0, pred::EQ, zero, one);
+        m.terminate(b0, Term::CondBr(c, e1, b2));
+        m.terminate(e1, Term::Br(j));
+        let x = m.call(b2, f, vec![zero, one]);
+        m.terminate(b2, Term::Br(e2));
+        m.terminate(e2, Term::Br(j));
+        let p = m.phi(j, i32t);
+        m.set_phi(p, vec![(zero, e1), (x, e2)]);
+        // j also reaches k directly: its edge block on the other side stays
+        m.terminate(j, Term::CondBr(c, e3, k));
+        m.terminate(e3, Term::Br(k));
+        let q = m.phi(k, i32t);
+        m.set_phi(q, vec![(p, e3), (one, j)]);
+        let _ = m.call(k, f, vec![q, p]);
+        m.terminate(k, Term::Ret);
+        m.skip_empty_edges();
+        assert!(matches!(m.blocks[b0].term, Some(Term::CondBr(_, t, f)) if t == j && f == b2));
+        assert!(matches!(m.blocks[b2].term, Some(Term::Br(t)) if t == j));
+        let V::Inst(pi) = p else { unreachable!() };
+        let Op::Phi(inc) = &m.insts[pi as usize].op else { panic!() };
+        assert_eq!(inc.iter().map(|&(_, b)| b).collect::<Vec<_>>(), [b0, b2]);
+        assert!(matches!(m.blocks[j].term, Some(Term::CondBr(_, t, f)) if t == e3 && f == k));
+        assert!(matches!(m.blocks[e3].term, Some(Term::Br(t)) if t == k));
+        let _ = m.write();
+    }
+
     fn make_module_with_discard() -> (Module, V) {
         let mut m = Module::default();
         let void = m.void();
@@ -1608,6 +1887,39 @@ mod tests {
                 other => panic!("expected Phi, got {other:?}"),
             }
             assert!(!m.write().is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod declaration_cache_tests {
+    use super::*;
+
+    #[test]
+    fn opcode_declaration_checks_return_type_and_all_parameters() {
+        let mut m = Module::default();
+        let word = m.int(32);
+        let float = m.float();
+        let signature = m.func_ty(float, vec![word, word, float]);
+        let func = m.function("dx.op.test.f32", signature, None, false);
+        let integer_arg = m.i32(3);
+        let float_arg = m.f32(0);
+        let args = [integer_arg, float_arg];
+        assert!(m.matches_op(func, float, word, &args));
+        assert!(!m.matches_op(func, word, word, &args));
+        assert!(!m.matches_op(func, float, float, &args));
+        assert!(!m.matches_op(func, float, word, &[float_arg, integer_arg]));
+        assert!(!m.matches_op(func, float, word, &[integer_arg]));
+    }
+
+    #[test]
+    fn cached_integers_use_the_original_constant_ids() {
+        let mut m = Module::default();
+        let word = m.int(32);
+        for value in [0_u32, 1, 255, 256, u32::MAX] {
+            let existing = m.int_const(word, i64::from(value as i32));
+            assert_eq!(m.i32(value), existing);
+            assert_eq!(m.i32(value), existing);
         }
     }
 }

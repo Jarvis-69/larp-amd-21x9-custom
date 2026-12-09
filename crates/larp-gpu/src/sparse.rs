@@ -77,7 +77,15 @@ use windows::core::Interface;
 const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
-const IDLE_US: u64 = 2_000_000;
+///
+/// 30 s, not the 2 s it was: an unmap is an `UpdateTileMappings` on the
+/// graphics queue that every copy-queue send then waits for
+/// (`Host::copies_behind_tiles`), and at 2 s a structure freed and rebuilt, or
+/// a piece of streamed geometry released and taken again a few seconds later,
+/// paid two mappings and two cross-queue waits for it. Memory held for the
+/// extra half minute is memory the card's budget already counted while the
+/// chunk was mapped.
+const IDLE_US: u64 = 30_000_000;
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +286,28 @@ impl Sparse {
     /// whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
+        // Streamed geometry on a card with room for it: whole, not mapped. A
+        // piece taken or given back is an `UpdateTileMappings` on the graphics
+        // queue that the copy queue then waits for
+        // (`Host::copies_behind_tiles`), so each one stalls both queues; the
+        // profile had 62.6 and 123.8 ms stretches of "a submission sent and
+        // not begun, behind a wait for the copy queue" at the moments the
+        // title streams a new part of the map in. `pieces` makes the buffer
+        // whole when this answers `None`, which is the path a card without
+        // tiled resources already takes.
+        if class == Class::Geometry
+            && crate::perf_flags::geometry_whole()
+            && host.adapter_memory() >= crate::perf_flags::GEOMETRY_WHOLE_VRAM
+        {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::info!(
+                    "streamed geometry: its buffers are whole in the card's memory, not mapped tile by tile (the card \
+                     has the room; LARP_GEOMETRY_WHOLE=0 maps them as before)"
+                );
+            });
+            return None;
+        }
         if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
             return None;
         }
@@ -298,7 +328,7 @@ impl Sparse {
         };
         let mut made: Option<ID3D12Resource> = None;
         // SAFETY: plain creation of a buffer.
-        let r = unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) };
+        let r = { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Reserved); unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) } };
         let Some(resource) = r.as_ref().ok().and(made) else {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -572,7 +602,7 @@ fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
         let n = group.len() as u32;
         // SAFETY: our queue, a live reserved buffer and heap; arrays of `n` each; the regions lie
         // in the buffer and the heap ranges in the heap (pieces of it).
-        unsafe {
+        { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::TileMapping); unsafe {
             queue.UpdateTileMappings(
                 &group[0].resource,
                 n,
@@ -585,7 +615,7 @@ fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
                 Some(counts.as_ptr()),
                 D3D12_TILE_MAPPING_FLAG_NONE,
             );
-        }
+        } }
     }
 }
 
