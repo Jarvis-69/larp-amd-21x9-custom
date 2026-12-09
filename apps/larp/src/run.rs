@@ -247,6 +247,7 @@ pub fn run(
     // larpcity/larp release/amd-v1.3.1, before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::screenfx::install(&hash, image.base()) };
+    mip_bias_watch(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
@@ -526,6 +527,32 @@ impl LoaderLock {
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
+/// perso: says in the log, each time it changes, the samplers' global mip
+/// bias the title holds (the one its upscaler sets, with `manual_mip_bias`)
+/// and its streaming viewport's width: how sharply the textures are sampled
+/// for the render size. Build 1.0.2.1's addresses (`larp_game::hooks`
+/// `mip_counts`); a thread reads the two values every two seconds.
+fn mip_bias_watch(hash: &str, base: usize) {
+    let Some(at) = larp_game::hooks::hooks(hash).and_then(|hooks| hooks.mip_counts) else {
+        return;
+    };
+    let (bias_at, width_at) = (base + at.mip_bias, base + at.view + 8);
+    let _ = std::thread::Builder::new().name("larp-mip-bias".into()).spawn(move || {
+        let mut said = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            // SAFETY: two globals of the title's image, mapped for the run.
+            let (bias, width) = unsafe {
+                (std::ptr::read_volatile(bias_at as *const f32), std::ptr::read_volatile(width_at as *const u32))
+            };
+            if said != Some((bias.to_bits(), width)) {
+                said = Some((bias.to_bits(), width));
+                tracing::info!("textures: the title's global mip bias {bias:.3}, its streaming viewport {width} wide");
+            }
+        }
+    });
+}
+
 fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
     if !std::env::var("LARP_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
         return;
