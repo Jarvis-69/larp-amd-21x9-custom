@@ -107,6 +107,20 @@ cargo build --release -p larp
 - Téléchargez larp et larp-amd uniquement depuis leurs pages GitHub officielles.
 - N'exécutez jamais une commande trouvée dans un commentaire de ticket, du genre `iex (irm ...)`. Des commentaires piégés de ce type circulent sous les tickets de LarpCity.
 
+## Versions
+
+| Version | Date | Contenu |
+|---|---|---|
+| [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | 2026-12-09 | Première release : larp-amd 4.6.1, les 10 pull requests et les patchs maison ci-dessus |
+
+Pour préparer la suivante, compilez avec le nom de la version, puis faites le ZIP. Il arrive dans `target\custom-release\` :
+
+```powershell
+$env:LARP_RELEASE_VERSION = 'amd-4.6.1-custom.2'
+cargo build --release -p larp
+powershell -ExecutionPolicy Bypass -File tools\custom-release\make-zip.ps1 -Version amd-4.6.1-custom.2
+```
+
 ## Crédits et licence
 
 Tout le travail de fond revient aux équipes de [larp](https://github.com/larpcity/larp) et de [larp-amd](https://github.com/iceboerg00/larp-amd), ainsi qu'aux auteurs des pull requests citées plus haut. Ce dépôt n'est qu'un assemblage et un réglage.
