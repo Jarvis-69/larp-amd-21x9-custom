@@ -86,10 +86,10 @@ Les réglages du jeu en bref :
 ## Installer
 
 1. Installez [larp-amd 4.6.1](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1) en suivant ses instructions.
-2. Compilez cette version (voir plus bas), puis copiez :
-   - `target\release\larp.exe` dans `bin\`, en gardant l'original sous un autre nom ;
-   - le contenu de `target\shader-replace\` dans `bin\shader-replace\`.
-3. Faites une copie de vos `bin\launch.ps1`, `options.ini` et `data\7952987A\settings.ini`, puis remplacez-les par ceux de ce dépôt.
+2. Récupérez cette version, au choix :
+   - **le plus simple** : téléchargez le ZIP de la dernière version dans les [Releases](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases). Il contient `bin\larp.exe`, les shaders de remplacement et les trois fichiers de réglages ;
+   - **ou** compilez-la (voir plus bas). `target\release\larp.exe` va dans `bin\`, le contenu de `target\shader-replace\` dans `bin\shader-replace\`, et les trois fichiers de réglages de ce dépôt à leur place.
+3. Faites d'abord une copie de vos `bin\larp.exe`, `bin\launch.ps1`, `options.ini` et `data\7952987A\settings.ini`. Copiez ensuite les nouveaux fichiers par-dessus le dossier de larp-amd 4.6.1. Adaptez `resolution` et `language` dans `settings.ini`.
 4. Au premier lancement, tous les shaders sont recompilés, car le traducteur a changé (#833, #911). Comptez 20 à 40 minutes sur l'écran d'accueil. Les lancements suivants sont rapides.
 
 ## Compiler
@@ -109,6 +109,8 @@ cargo build --release -p larp
 
 ## Crédits et licence
 
-Tout le travail de fond revient aux équipes de [larp](https://github.com/larpcity/larp) et de [larp-amd](https://github.com/iceboerg00/larp-amd), ainsi qu'aux auteurs des pull requests citées plus haut. Ce dépôt n'est qu'un assemblage et un réglage. Le README d'origine de larp-amd, en anglais, est [sur son dépôt](https://github.com/iceboerg00/larp-amd#readme), et sa documentation est dans [`docs/`](docs/).
+Tout le travail de fond revient aux équipes de [larp](https://github.com/larpcity/larp) et de [larp-amd](https://github.com/iceboerg00/larp-amd), ainsi qu'aux auteurs des pull requests citées plus haut. Ce dépôt n'est qu'un assemblage et un réglage.
+
+Fork tenu par [Jarvis-69](https://github.com/Jarvis-69), avec [Claude](https://www.anthropic.com/claude) (Anthropic) pour l'intégration des pull requests, les patchs maison, les mesures et cette documentation. Le README d'origine de larp-amd, en anglais, est [sur son dépôt](https://github.com/iceboerg00/larp-amd#readme), et sa documentation est dans [`docs/`](docs/).
 
 La licence est celle de larp : [GPL-3.0-or-later](LICENSE).
