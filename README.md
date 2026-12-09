@@ -30,11 +30,11 @@ The measurements come from the `logs\play.log` files of real sessions. The setti
 | Test 1: + #134, #911, effects and sun shadows at the console's values, balanced render (0.58) | 29.6 | 27.9 |
 | Test 2: + object detail distance 1.5 | not measured on its own | not measured on its own |
 | Test 3: + LarpCity's submission, streaming and shadow fixes, depth of field, vignette and film grain off | 26.5 | 24.6 |
-| Test 4: + larp.exe DPI aware | 30.9 | 30.6 |
+| Stable 2: + larp.exe DPI aware (measured before the textures-at-speed patch) | 30.9 | 30.6 |
 
-The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the test 4 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest.
+The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the stable 2 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest.
 
-With XeSS 2x frame generation, this gives about 63 FPS shown (median) with the 0.54 render scale, about 54 with the balanced render, about 48 in the dense city of the test 3 session and about 61 in the test 4 session, against about 50 with larp-amd 4.6.1.
+With XeSS 2x frame generation, this gives about 63 FPS shown (median) with the 0.54 render scale, about 54 with the balanced render, about 48 in the dense city of the test 3 session and about 61 in the stable 2 session, against about 50 with larp-amd 4.6.1.
 
 In a very dense city (11,000 to 12,600 objects per frame), the base drops to about 20 to 22 FPS: that is the card's limit.
 
@@ -73,7 +73,9 @@ larp-amd pull requests included, not yet merged into 4.6.1:
 
 Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`). Every anisotropic filter of the game uses at least the chosen number of samples, here 16, the maximum. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
 
-Own patch, since test 4: **DPI awareness**. larp.exe has no DPI manifest, so at a display scale other than 100% Windows scaled its window: the picture went through a scaled composition, a little softer, with a one-pixel bar at the right edge of a 3440x1440 screen at 125%. larp.exe now declares itself DPI aware when it starts, and the "Override high DPI scaling" compatibility option is no longer needed.
+Own patch, since stable 2: **DPI awareness**. larp.exe has no DPI manifest, so at a display scale other than 100% Windows scaled its window: the picture went through a scaled composition, a little softer, with a one-pixel bar at the right edge of a 3440x1440 screen at 125%. larp.exe now declares itself DPI aware when it starts, and the "Override high DPI scaling" compatibility option is no longer needed.
+
+Own patch, since stable 2: **textures kept rising at speed** (`texture_speed_drop`, F10 Picture page). While the camera moves faster than a threshold, the game's texture streaming stops raising textures to finer levels and lowers the ones on their way up, so HD arrives only once you slow down. With `texture_speed_drop = off` the threshold is held far above any speed, so textures keep rising while driving or flying; `on` puts the game's value back, live. The streaming memory budget is not touched. The log gives the game's threshold and, every five minutes, how much of the time was spent over it.
 
 Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Here it holds 1.5.
 
@@ -117,6 +119,7 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Motion blur (`motion_blur`) | on | off | Sharp picture in motion |
 | Depth of field (`depth_of_field`) | on | off | The whole picture stays sharp, with no blur in the foreground or far away |
 | Film grain (`film_grain`) | on | off | Picture without grain (experimental setting) |
+| Textures at speed (`texture_speed_drop`) | lowered while the camera moves fast | kept rising | HD textures also while driving or flying (new in stable 2) |
 
 **Less sharp or less detailed than larp-amd, for FPS**
 
@@ -185,11 +188,11 @@ cargo build --release -p larp
 
 | Version | Type | Date | Content |
 |---|---|---|---|
-| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PRs #832 to #835, #661, #720, #873 and #444, cursor hidden with a gamepad. Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
+| [amd-4.6.1-stable.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.1) | stable | 2026-12-09 | larp-amd 4.6.1 + PRs #832 to #835, #661, #720, #873 and #444, cursor hidden with a gamepad |
 | [amd-4.6.1-custom.1](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-custom.1) | test | 2026-12-09 | The stable + #134, #911, 16x anisotropy and per-pixel effects at the console's values |
 | [amd-4.6.1-test.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.2) | test | 2026-12-09 | Test 1 without the hidden cursor, with the balanced render (0.58), the console's sun shadows and the object detail distance at 1.5 |
 | [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
-| [amd-4.6.1-test.4](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.4) | test | 2026-12-09 | Test 3 + larp.exe DPI aware: sharp window at any display scale, no more one-pixel bar |
+| [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed. Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
 
 A new feature first goes through a test version. It joins the stable one once played without trouble.
 

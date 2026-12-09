@@ -17,7 +17,8 @@ CONTENT
 - bin\larp.exe: larp-amd 4.6.1 + PRs #832, #833, #834, #835, #661, #720, #873, #444, #134
   and #911, + 11 LarpCity PRs (submissions to the card, texture streaming, shadows,
   screen effect switches), + anisotropic filtering raised to 16x, the object detail
-  distance hold (lod_scale) and DPI awareness (sharp window at any display scale).
+  distance hold (lod_scale), DPI awareness (sharp window at any display scale) and
+  textures kept rising at speed (texture_speed_drop, switchable in F10).
 - bin\shader-replace\: the replacement shaders built with this version.
 - bin\launch.ps1: the launcher, with the upscaler_scale, anisotropy, card_times and virtual_hud keys.
 - options.ini: XeSS 2x, 16x anisotropy, pipeline_wait 8, game_taa keep.
