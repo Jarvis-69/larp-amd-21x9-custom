@@ -61,10 +61,9 @@ fn seen(kind: usize, filter: i32, samples: u32) {
             c[3],
             c[4],
             c[5],
-            match (kind, anisotropy_floor()) {
-                (0, 0) => String::new(),
-                (0, floor) => format!("; the anisotropic ones raised to at least {floor} (LARP_ANISOTROPY)"),
-                _ => "; these are left as the title made them".to_owned(),
+            match anisotropy_floor() {
+                0 => String::new(),
+                floor => format!("; the anisotropic ones raised to at least {floor} (LARP_ANISOTROPY)"),
             }
         );
     }
@@ -81,10 +80,40 @@ pub(crate) fn host_sampler(desc: &mut D3D12_SAMPLER_DESC) {
     }
 }
 
-/// perso: a sampler in shader code, as put in a root signature: counted
-/// only (raising it would change the root signatures, so the pipelines).
-pub(crate) fn static_sampler(filter: u32, samples: u32) {
+/// perso: a sampler in shader code, as put in a root signature: counted,
+/// and the number of samples it filters with returned, raised as
+/// [`host_sampler`] raises one of the heaps (the idea of larpcity/larp
+/// PR 2910). A raised one changes its root signature, so the pipelines
+/// that hold it are made once more by the driver (their translation is
+/// kept).
+pub(crate) fn static_sampler(filter: u32, samples: u32) -> u32 {
     seen(1, filter as i32, samples);
+    raised(filter as i32, samples, anisotropy_floor())
+}
+
+/// The samples an anisotropic filter of `samples` takes with `floor`
+/// (0: the title's own); a filter that is not anisotropic keeps its own.
+fn raised(filter: i32, samples: u32, floor: u32) -> u32 {
+    if floor != 0 && filter & ANISOTROPIC != 0 && samples < floor { floor } else { samples }
+}
+
+#[cfg(test)]
+mod anisotropy_tests {
+    use super::raised;
+
+    #[test]
+    fn only_anisotropic_filters_below_the_floor_are_raised() {
+        // D3D12_FILTER_ANISOTROPIC and COMPARISON_ANISOTROPIC.
+        assert_eq!(raised(0x55, 4, 16), 16);
+        assert_eq!(raised(0xd5, 2, 16), 16);
+        // One the title made with more samples keeps them.
+        assert_eq!(raised(0x55, 16, 8), 16);
+        // Trilinear and comparison-linear stay as they are.
+        assert_eq!(raised(0x15, 1, 16), 1);
+        assert_eq!(raised(0x95, 0, 16), 0);
+        // No floor: the title's own.
+        assert_eq!(raised(0x55, 4, 0), 4);
+    }
 }
 
 /// The fields both forms share.

@@ -6606,6 +6606,12 @@ impl State {
         count: Option<u64>,
     ) -> bool {
         // Skip before the argument clamp can mutate the indirect buffer.
+        // Depth of field off (`depth_of_field`, larpcity/larp PR 4784): its
+        // composite blends the blur over the sharp scene in place, so not
+        // drawing it leaves the scene as it was, as if it had run.
+        if crate::dof::is_off() && crate::pipeline::is_dof_composite(self.pipeline as This) {
+            return true;
+        }
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);

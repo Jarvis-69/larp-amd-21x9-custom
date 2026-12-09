@@ -57,6 +57,17 @@ pub enum Target {
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// The title's depth of field (`larp_gpu::dof`): 0 off, 1 on.
+    DepthOfField,
+    /// The title's vignette (`larp_hle::screenfx`): 0 left out, 1 as the
+    /// title draws it.
+    Vignette,
+    /// The title's film grain (`larp_hle::screenfx`): 0 left out, 1 as the
+    /// title draws it.
+    FilmGrain,
+    /// The title's lens flares (`larp_hle::screenfx`): 0 left out, 1 as
+    /// the title draws them.
+    LensFlares,
     /// Mouse and keyboard as in Darner (`larp_hle` `gameinput::mnk`): 0 off, 1 on.
     DarnerMouse,
     /// Experimental radar placement on native ultrawide output
@@ -93,6 +104,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
+            Target::DepthOfField | Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::DarnerMouse => Some("off"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
@@ -115,6 +127,10 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
+            | Target::DepthOfField
+            | Target::Vignette
+            | Target::FilmGrain
+            | Target::LensFlares
             | Target::DarnerMouse
             | Target::HudPlacement
             | Target::HudScale
@@ -446,6 +462,48 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    // perso: the title's screen effects, from larpcity/larp (PR 4784 for
+    // the depth of field, release/amd-v1.3.1 for the other three).
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "The title's depth of field blur (near and far objects out of focus). Off leaves the whole picture sharp: its composite is not drawn. Game build 1.0.2.1 only.",
+        target: Target::DepthOfField,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "vignette",
+        page: Page::Picture,
+        label: "Vignette",
+        about: "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Game build 1.0.2.1 only.",
+        target: Target::Vignette,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "film_grain",
+        page: Page::Picture,
+        label: "Film grain",
+        about: "Experimental: the title's film grain, a fine noise over the picture. Off leaves the picture clean. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::FilmGrain,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "lens_flares",
+        page: Page::Picture,
+        label: "Lens flares",
+        about: "Experimental: the streaks and rings bright lights and the sun leave as if through a camera's lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::LensFlares,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "darner_mouse",
