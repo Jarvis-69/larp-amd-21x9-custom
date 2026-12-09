@@ -3,7 +3,89 @@
 //! fields. (Immediate samplers in shader code come decoded with the
 //! translation.)
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use windows::Win32::Graphics::Direct3D12::*;
+
+/// perso: the least number of samples an anisotropic sampler of the title
+/// filters with (`LARP_ANISOTROPY`, 2 to 16; 0: the title's own). A sampler
+/// the title made anisotropic keeps its own number where that is higher;
+/// one it made bilinear or trilinear stays so.
+fn anisotropy_floor() -> u32 {
+    static FLOOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let floor = std::env::var("LARP_ANISOTROPY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| (2..=16).contains(n))
+            .unwrap_or(0);
+        if floor != 0 {
+            tracing::info!(floor, "samplers: the title's anisotropic ones filter with at least this many samples (LARP_ANISOTROPY)");
+        }
+        floor
+    })
+}
+
+/// D3D12's anisotropic filtering bit of a filter.
+const ANISOTROPIC: i32 = 0x40;
+
+/// perso: samplers seen, for the log line: the title's descriptor-heap ones
+/// (0) and the ones in shader code, put in root signatures (1); by the
+/// title's anisotropy: none, 1, 2, 4, 8, 16 samples.
+static SEEN: [[AtomicU64; 6]; 2] = [const { [const { AtomicU64::new(0) }; 6] }; 2];
+static SEEN_ALL: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn seen(kind: usize, filter: i32, samples: u32) {
+    let bucket = if filter & ANISOTROPIC == 0 {
+        0
+    } else {
+        match samples {
+            0..=1 => 1,
+            2..=3 => 2,
+            4..=7 => 3,
+            8..=15 => 4,
+            _ => 5,
+        }
+    };
+    SEEN[kind][bucket].fetch_add(1, Relaxed);
+    let all = SEEN_ALL[kind].fetch_add(1, Relaxed) + 1;
+    // Lines at 256, 1024, 4096 ... samplers of the kind.
+    if all >= 256 && all.is_power_of_two() && all.trailing_zeros() % 2 == 0 {
+        let c: Vec<u64> = SEEN[kind].iter().map(|c| c.load(Relaxed)).collect();
+        tracing::info!(
+            "samplers {}: {all} made; by the title's anisotropy: not anisotropic {}, 1 sample {}, 2 {}, 4 {}, 8 {}, 16 {}{}",
+            if kind == 0 { "of the title's descriptor heaps" } else { "in shader code (root signatures)" },
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            c[4],
+            c[5],
+            match (kind, anisotropy_floor()) {
+                (0, 0) => String::new(),
+                (0, floor) => format!("; the anisotropic ones raised to at least {floor} (LARP_ANISOTROPY)"),
+                _ => "; these are left as the title made them".to_owned(),
+            }
+        );
+    }
+}
+
+/// perso: a sampler of the title's descriptor heaps as the host makes it:
+/// counted, and raised to the anisotropy `LARP_ANISOTROPY` asks for where
+/// the title made it anisotropic with fewer samples.
+pub(crate) fn host_sampler(desc: &mut D3D12_SAMPLER_DESC) {
+    seen(0, desc.Filter.0, desc.MaxAnisotropy);
+    let floor = anisotropy_floor();
+    if floor != 0 && desc.Filter.0 & ANISOTROPIC != 0 && desc.MaxAnisotropy < floor {
+        desc.MaxAnisotropy = floor;
+    }
+}
+
+/// perso: a sampler in shader code, as put in a root signature: counted
+/// only (raising it would change the root signatures, so the pipelines).
+pub(crate) fn static_sampler(filter: u32, samples: u32) {
+    seen(1, filter as i32, samples);
+}
 
 /// The fields both forms share.
 #[derive(Debug, Clone, Copy, PartialEq)]
