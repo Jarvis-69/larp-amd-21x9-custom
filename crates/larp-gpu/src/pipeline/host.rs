@@ -697,6 +697,9 @@ impl HostPipeline {
                             NumDescriptors: 1,
                             BaseShaderRegister: u32::from(slot),
                             RegisterSpace: ROOT_CBV_SPACE,
+                            // Data volatile: a title root view can point into a shadow
+                            // buffer a UAV writes, and the bind is not sent again when the
+                            // address is unchanged (Copilot, #787).
                             Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
                                 | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
                             OffsetInDescriptorsFromTableStart: 0,
@@ -722,6 +725,8 @@ impl HostPipeline {
                             Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                                 ShaderRegister: u32::from(slot),
                                 RegisterSpace: ROOT_CBV_SPACE,
+                                // Volatile for the reason above: a write through a UAV can
+                                // land between the set and the draw (Copilot, #787).
                                 Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
                             },
                         },
@@ -780,9 +785,9 @@ impl HostPipeline {
                 "compute",
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
-                |cached| unsafe {
+                |cached| { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::ComputePipeline); unsafe {
                     host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-                },
+                } },
             );
             let pso = match made {
                 Ok(pso) => pso,
@@ -944,9 +949,9 @@ impl HostPipeline {
                 "graphics",
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
-                |cached| unsafe {
+                |cached| { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::GraphicsPipeline); unsafe {
                     host.device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
-                },
+                } },
             )
         };
         // Before the host compiles it: a crash in the driver's compiler
@@ -1082,7 +1087,7 @@ fn stream_pipeline<S>(
         kind,
         |cached| match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
-            None => unsafe { device.CreatePipelineState(&desc) },
+            None => { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::StreamPipeline); unsafe { device.CreatePipelineState(&desc) } },
             Some(_) => {
                 let mut with = Cached {
                     // SAFETY: subobjects of plain data and borrowed
@@ -1095,7 +1100,7 @@ fn stream_pipeline<S>(
                     pPipelineStateSubobjectStream: std::ptr::from_mut(&mut with).cast(),
                 };
                 // SAFETY: as above; the cached blob outlives the call.
-                unsafe { device.CreatePipelineState(&desc) }
+                { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::StreamPipeline); unsafe { device.CreatePipelineState(&desc) } }
             }
         },
     )
@@ -1257,6 +1262,10 @@ fn root_signature(
         D3D12_ROOT_SIGNATURE_FLAG_NONE
     } else {
         D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+            | D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
+            | D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS
+            | D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS
+            | D3D12_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS
     };
     let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
         Version: windows::Win32::Graphics::Direct3D12::D3D_ROOT_SIGNATURE_VERSION_1_1,

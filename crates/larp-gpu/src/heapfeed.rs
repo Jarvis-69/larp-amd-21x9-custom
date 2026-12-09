@@ -201,6 +201,10 @@ struct Heap {
     end: usize,
     /// Its copy, the fed heap (`Shadow::fed`), which holds the card buffer.
     shadow: Arc<Shadow>,
+    /// The CPU mapping of the card buffer, where the title's bytes are written
+    /// straight into the card's memory (0: not mapped, and every announcement
+    /// is staged through upload arenas and copied up the copy queue).
+    mapped: usize,
 }
 
 /// What the feed holds, under one lock: an announcement takes its bytes and
@@ -212,13 +216,38 @@ struct Heap {
 /// submission takes this lock ([`send`]). Where a range needs upload memory
 /// not yet made, the announcement lets the lock go, has it made, takes the
 /// lock again and goes on from that range ([`written`], [`fill`]).
+/// Maximum byte gap between two dirty ranges in the fed heap bridged into a
+/// single contiguous upload copy (only outside `ever_cards_own`).
+const COALESCE_GAP: usize = 4096;
+/// Maximum size of a gap-bridged span so coalescing stays inside reusable
+/// staging arenas (`ARENA_PIECE_MOST` = 4 MiB).
+const COALESCE_SPAN_MAX: usize = 2 << 20;
+
 struct Feed {
     heap: Option<Heap>,
     queued: Vec<Queued>,
     staging: Staging,
+    /// CPU mirror of the fed heap (`LARP_HEAP_COALESCE`): announcements copy
+    /// bytes here and record dirty byte intervals in `dirty`, which are sorted,
+    /// deduplicated and coalesced into contiguous staging uploads at send time.
+    mirror: Option<Vec<u8>>,
+    /// Unstaged dirty byte ranges `(from_off, to_off)` relative to `heap.start`.
+    dirty: Vec<(usize, usize)>,
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
     /// ([`cards_own`]).
     cards_own: Vec<(usize, usize)>,
+    /// Union of every `cards_own` range ever observed (sorted and apart): gap
+    /// bridging never crosses any byte the GPU may ever have written.
+    ever_cards_own: Vec<(usize, usize)>,
+    /// With `RUST_HEAP_DEDUP=1`: the bytes last sent for large ranges, which
+    /// the card buffer holds there ([`send_big`]).
+    last_sent: Vec<LastSent>,
+    /// Room for a large range's bytes as they are now, kept between uses.
+    scratch: Vec<u8>,
+    /// Large ranges being read and compared with the lock let go
+    /// ([`send_big`]), and the next one's number.
+    reserving: Vec<Reservation>,
+    next_reservation: u64,
     /// The heap's named parts ([`regions`]), for the check's report.
     #[cfg(feature = "diagnostics")]
     regions: Vec<Region>,
@@ -236,7 +265,14 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     heap: None,
     queued: Vec::new(),
     staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
+    mirror: None,
+    dirty: Vec::new(),
     cards_own: Vec::new(),
+    ever_cards_own: Vec::new(),
+    last_sent: Vec::new(),
+    scratch: Vec::new(),
+    reserving: Vec::new(),
+    next_reservation: 0,
     #[cfg(feature = "diagnostics")]
     regions: Vec::new(),
     #[cfg(feature = "diagnostics")]
@@ -265,6 +301,16 @@ pub(crate) fn check_on() -> bool {
 
 fn feed() -> std::sync::MutexGuard<'static, Feed> {
     FEED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    let released = match FEED.try_lock() {
+        Ok(mut feed) => feed.staging.trim(finished, now),
+        Err(_) => return,
+    };
+    if !released.is_empty() {
+        tracing::debug!(arenas = released.len(), "fed graphics heap: released idle upload arenas");
+    }
 }
 
 /// The heap's title range `[start, end)` once its card buffer is made (0, 0
@@ -326,14 +372,33 @@ impl Feed {
     /// with the lock let go. `Err`: the range needs upload memory not yet
     /// made, and nothing was taken or queued.
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
+        self.queue_from(start, from, to, None, made)
+    }
+
+    /// Directly stages `[from, to)` into upload memory and queues its copy,
+    /// bypassing the mirror coalescer (used for the initial full fill and when
+    /// `LARP_HEAP_COALESCE=0`).
+    fn queue_direct(
+        &mut self,
+        start: usize,
+        from: usize,
+        to: usize,
+        src: Option<&[u8]>,
+        made: &mut Option<Made>,
+    ) -> Result<(), Want> {
         let len = (to - from) as u64;
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
+        let fill = |dst: *mut u8| match src {
+            // SAFETY: `dst` holds `to - from` bytes, apart from `s`.
+            Some(s) => unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), dst, to - from) },
+            None => take(from, dst, to - from),
+        };
         // With the check: taken into the model, and from there into the
         // upload memory (write-combined: not read back).
         #[cfg(feature = "diagnostics")]
         if let Some(model) = &mut self.model {
             let beside = &mut model[from - start..to - start];
-            take(from, beside.as_mut_ptr(), to - from);
+            fill(beside.as_mut_ptr());
             // SAFETY: `data` is mapped upload memory of `to - from` bytes,
             // apart from the model.
             unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
@@ -341,11 +406,309 @@ impl Feed {
             QUEUED.store(true, Ordering::Release);
             return Ok(());
         }
-        take(from, data, to - from);
+        fill(data);
         self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
         QUEUED.store(true, Ordering::Release);
         Ok(())
     }
+
+    /// Title bytes `[from, to)` of the heap written straight into the card's
+    /// memory where the shaders read them, when the heap is mapped
+    /// ([`crate::host::Host::fed_buffer_in_gpu_upload_heap`]): the stores are
+    /// made visible before the next `ExecuteCommandLists` reads them
+    /// ("the synchronization definition of ExecuteCommandLists is equivalent
+    /// to an aliasing barrier"), so no copy is queued and nothing waits on the
+    /// copy queue. `None`: the heap is not mapped, and the bytes are staged
+    /// and copied up as before.
+    fn write_mapped(&mut self, from: usize, to: usize) -> Option<()> {
+        let heap = self.heap.as_ref()?;
+        if heap.mapped == 0 {
+            return None;
+        }
+        let offset = from.checked_sub(heap.start)?;
+        if to > heap.end {
+            return None;
+        }
+        let dst = heap.mapped.checked_add(offset)? as *mut u8;
+        // `dst` is `to - from` bytes of the heap's mapping (title address
+        // `start` is its first byte), written by this thread under the feed's
+        // lock, as every announcement of the heap is.
+        // With the check: snapshot into the model first, then write-combine
+        // into the mapped heap (never read back from write-combined memory).
+        #[cfg(feature = "diagnostics")]
+        if let Some(model) = &mut self.model {
+            let beside = &mut model[offset..offset + (to - from)];
+            take(from, beside.as_mut_ptr(), to - from);
+            // SAFETY: `dst` is `to - from` bytes of mapped GPU_UPLOAD memory,
+            // apart from `model`.
+            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), dst, to - from) };
+            std::sync::atomic::fence(Ordering::SeqCst);
+            return Some(());
+        }
+        take(from, dst, to - from);
+        // The write-combined stores, done before the card may read them.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        Some(())
+    }
+
+    /// [`Feed::queue`], with the bytes taken from `src` (`to - from` bytes
+    /// of ours, a snapshot of title memory there) in place of title memory
+    /// when it is given.
+    fn queue_from(
+        &mut self,
+        start: usize,
+        from: usize,
+        to: usize,
+        src: Option<&[u8]>,
+        made: &mut Option<Made>,
+    ) -> Result<(), Want> {
+        if let Some(mirror) = &mut self.mirror {
+            let a = from - start;
+            let b = to - start;
+            let dst = &mut mirror[a..b];
+            match src {
+                Some(s) => dst.copy_from_slice(s),
+                None => take(from, dst.as_mut_ptr(), b - a),
+            }
+            #[cfg(feature = "diagnostics")]
+            if let Some(model) = &mut self.model {
+                model[a..b].copy_from_slice(dst);
+            }
+            match self.dirty.last_mut() {
+                Some(last) if a <= last.1 && b >= last.0 => {
+                    last.0 = last.0.min(a);
+                    last.1 = last.1.max(b);
+                }
+                _ => self.dirty.push((a, b)),
+            }
+            QUEUED.store(true, Ordering::Release);
+            return Ok(());
+        }
+        self.queue_direct(start, from, to, src, made)
+    }
+}
+
+/// The bytes last sent for a large range of the heap ([`send_big`]).
+struct LastSent {
+    /// Title address the range starts at.
+    at: usize,
+    bytes: Vec<u8>,
+    /// [`DEDUP_TICK`] at its last use, for which to let go when full.
+    used: u64,
+}
+
+/// Large ranges whose last bytes are kept at most.
+const LAST_SENT_MOST: usize = 8;
+/// Pages compared, and the most unchanged bytes a copy carries between two
+/// changed pages rather than being cut in two.
+const DEDUP_PAGE: usize = 4096;
+const DEDUP_GAP: usize = 64 * 1024;
+
+/// Opt-in (`RUST_HEAP_DEDUP=1`): a range of [`BIG`] bytes or more is
+/// compared with the bytes last sent for it, and only its changed pages go
+/// up ([`send_big`]). Correct while the card buffer holds what
+/// was last sent there: every other copy that writes the range forgets it
+/// ([`Feed::forget_sent`]); the card's own writes are kept out of the heap's
+/// announced ranges by design ([`cards_own`]).
+fn dedup_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("RUST_HEAP_DEDUP").is_some();
+        if on {
+            tracing::info!("fed heap: ranges of 1 MiB or more send only the 4 KiB pages changed since they last went up (RUST_HEAP_DEDUP)");
+        }
+        on
+    })
+}
+
+/// Since the last frame line, with [`dedup_on`]: bytes of large ranges
+/// announced, bytes of them sent, ranges compared, kept bytes forgotten by
+/// other copies (ranges), ranges sent whole for a copy queued while they
+/// were compared ([`send_big`]).
+static DEDUP: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static DEDUP_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// The runs `[a, b)` (offsets into `now`) whose pages differ from `last`,
+/// runs at most `gap` bytes apart joined; pages past `last`'s end differ.
+fn changed_runs(last: &[u8], now: &[u8], page: usize, gap: usize) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < now.len() {
+        let end = (at + page).min(now.len());
+        let same = end <= last.len() && now[at..end] == last[at..end];
+        if !same {
+            match runs.last_mut() {
+                Some(run) if at - run.1 <= gap => run.1 = end,
+                _ => runs.push((at, end)),
+            }
+        }
+        at = end;
+    }
+    runs
+}
+
+impl Feed {
+    /// Kept bytes of large ranges that `[from, to)` of title memory meets are
+    /// no longer what the card buffer holds: forgotten.
+    fn forget_sent(&mut self, from: usize, to: usize) {
+        let before = self.last_sent.len();
+        self.last_sent.retain(|s| s.at + s.bytes.len() <= from || s.at >= to);
+        let forgotten = before - self.last_sent.len();
+        if forgotten > 0 {
+            DEDUP[3].fetch_add(forgotten as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// A copy of title memory `[from, to)` was queued: large ranges being
+    /// compared with the lock let go that it meets (but `own`) read their
+    /// bytes too early to be queued after it, and are sent whole instead.
+    fn mark_conflicts(&mut self, from: usize, to: usize, own: Option<u64>) {
+        for r in &mut self.reserving {
+            if Some(r.id) != own && r.from < to && from < r.to {
+                r.conflicted = true;
+            }
+        }
+    }
+
+    /// Keeps the bytes last sent for a large range, letting go of the least
+    /// recently used when full.
+    fn keep_sent(&mut self, mut kept: LastSent) {
+        kept.used = DEDUP_TICK.fetch_add(1, Ordering::Relaxed);
+        if self.last_sent.len() >= LAST_SENT_MOST
+            && let Some(oldest) = self.last_sent.iter().enumerate().min_by_key(|(_, s)| s.used).map(|(i, _)| i)
+        {
+            self.last_sent.swap_remove(oldest);
+        }
+        self.last_sent.push(kept);
+    }
+}
+
+/// A large range being read and compared with the feed's lock let go
+/// ([`send_big`]).
+struct Reservation {
+    id: u64,
+    from: usize,
+    to: usize,
+    /// A copy that meets it was queued since it was reserved.
+    conflicted: bool,
+}
+
+/// A large range `[from, to)` of title memory goes up (heap start `start`),
+/// sending only the pages changed since it last went up. In three steps, so
+/// that the feed's lock is not held while megabytes are read and compared:
+///
+/// 1. Under the lock, the range is reserved: the bytes last sent for it are
+///    taken out of the feed (another announcement of it meanwhile finds none
+///    and sends whole), and kept bytes of other ranges it meets forgotten.
+/// 2. With the lock let go, title memory is read into a snapshot, after the
+///    reservation, and compared page by page with the bytes last sent.
+/// 3. Under the lock again, the changed runs are queued from the snapshot,
+///    which is kept as what was last sent.
+///
+/// A later copy of the same bytes must hold later bytes. Every copy queued
+/// between steps 1 and 3 that meets the range marks the reservation
+/// ([`Feed::mark_conflicts`]); the snapshot may be older than that copy's
+/// bytes, so a marked range is sent whole from title memory in step 3, as an
+/// announcement without the dedup is. A copy queued after step 3 is later in
+/// the queue and reads later. So every announced byte goes up from a read
+/// made after its announcement, and the last copy of it in the queue is the
+/// last such read.
+///
+/// Ok: the bytes queued. Err: the run at that title address needs upload
+/// memory not yet made; the runs before it are queued, nothing is kept for
+/// the range, and the caller goes on from there with the memory made.
+fn send_big(start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<usize, (Want, usize)> {
+    let len = to - from;
+    // 1. Reserve.
+    let (id, last, mut now) = {
+        let mut feed = feed();
+        let id = feed.next_reservation;
+        feed.next_reservation += 1;
+        let last = feed.last_sent.iter().position(|s| s.at == from).map(|i| feed.last_sent.swap_remove(i));
+        feed.forget_sent(from, to);
+        feed.reserving.push(Reservation { id, from, to, conflicted: false });
+        (id, last, std::mem::take(&mut feed.scratch))
+    };
+    // 2. Read and compare, unlocked.
+    now.resize(len, 0);
+    take(from, now.as_mut_ptr(), len);
+    let runs = match &last {
+        Some(l) => changed_runs(&l.bytes, &now, DEDUP_PAGE, DEDUP_GAP),
+        None => vec![(0, len)],
+    };
+    // 3. Queue.
+    let mut feed = feed();
+    let conflicted = match feed.reserving.iter().position(|r| r.id == id) {
+        Some(i) => feed.reserving.swap_remove(i).conflicted,
+        None => true,
+    };
+    DEDUP[0].fetch_add(len as u64, Ordering::Relaxed);
+    DEDUP[2].fetch_add(1, Ordering::Relaxed);
+    let permitted = outside(from, to, &feed.cards_own);
+    let owned_changed = permitted.len() != 1 || permitted[0] != (from, to);
+    // Invalidate any overlapping cached snapshot under the commit lock before
+    // queuing (covers overlapping comparisons and partial upload failures).
+    feed.forget_sent(from, to);
+    if conflicted || owned_changed {
+        DEDUP[4].fetch_add(1, Ordering::Relaxed);
+        feed.scratch = now;
+        let mut sent = 0;
+        for (pa, pb) in permitted {
+            if let Err(want) = feed.queue(start, pa, pb, made) {
+                if sent > 0 {
+                    feed.mark_conflicts(from, pa, None);
+                }
+                DEDUP[1].fetch_add(sent as u64, Ordering::Relaxed);
+                return Err((want, pa));
+            }
+            feed.mark_conflicts(pa, pb, None);
+            sent += pb - pa;
+        }
+        DEDUP[1].fetch_add(sent as u64, Ordering::Relaxed);
+        return Ok(sent);
+    }
+    let mut sent = 0;
+    for &(a, b) in &runs {
+        if let Err(want) = feed.queue_from(start, from + a, from + b, Some(&now[a..b]), made) {
+            if sent > 0 {
+                feed.mark_conflicts(from, from + a, Some(id));
+            }
+            feed.scratch = now;
+            DEDUP[1].fetch_add(sent as u64, Ordering::Relaxed);
+            return Err((want, from + a));
+        }
+        sent += b - a;
+    }
+    if sent > 0 {
+        feed.mark_conflicts(from, to, Some(id));
+    }
+    DEDUP[1].fetch_add(sent as u64, Ordering::Relaxed);
+    let mut kept = last.unwrap_or(LastSent { at: from, bytes: Vec::new(), used: 0 });
+    std::mem::swap(&mut kept.bytes, &mut now);
+    feed.scratch = now;
+    feed.keep_sent(kept);
+    Ok(sent)
+}
+
+/// With [`dedup_on`], for the frame line.
+fn dedup_line(frames: f64) {
+    if !dedup_on() {
+        return;
+    }
+    let [announced, sent, compared, forgotten, conflicts] = DEDUP.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    if compared == 0 {
+        return;
+    }
+    tracing::info!(
+        "fed heap dedup per frame: {:.1} large ranges, {:.2} MB announced, {:.2} MB sent ({:.1}%); kept ranges forgotten by \
+         other copies {:.2}; sent whole for a copy queued while compared {:.2}",
+        compared as f64 / frames,
+        announced as f64 / 1e6 / frames,
+        sent as f64 / 1e6 / frames,
+        100.0 * sent as f64 / announced.max(1) as f64,
+        forgotten as f64 / frames,
+        conflicts as f64 / frames,
+    );
 }
 
 /// No upload memory could be made for a range of the heap: it did not go
@@ -366,7 +729,12 @@ fn no_upload_memory() {
 pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
     let (start, len) = shadow.span();
     let (start, end) = (start as usize, (start + len) as usize);
+    let mapped = shadow.fed_mapped().map_or(0, |d| d as usize);
     let mut made: Option<Made> = None;
+    // A mapped heap is written where the shaders read it: no upload memory, no
+    // copy, and so no mirror either.
+    let mut mirror_buf =
+        (mapped == 0 && crate::perf_flags::opt_heap_coalesce()).then(|| vec![0u8; end - start]);
     loop {
         let mut feed = feed();
         if feed.heap.is_some() {
@@ -378,7 +746,39 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         if check_on() {
             feed.model = Some(vec![0; end - start]);
         }
-        if let Err(want) = feed.queue(start, start, end, &mut made) {
+        let queued = if mapped != 0 {
+            // The mapping of the heap's whole buffer, `end - start` bytes,
+            // written under the feed's lock before the range is announced.
+            take(start, mapped as *mut u8, end - start);
+            // The write-combined stores, done before the card may read them.
+            std::sync::atomic::fence(Ordering::SeqCst);
+            #[cfg(feature = "diagnostics")]
+            if let Some(model) = &mut feed.model {
+                take(start, model.as_mut_ptr(), end - start);
+            }
+            Ok(())
+        } else if let Some(mirror) = mirror_buf.as_mut() {
+            // Cut upload memory first so we only snapshot the initial heap once
+            // (when `made` is ready) and keep `mirror` bit-identical to it.
+            match feed.staging.cut_from((end - start) as u64, &mut made) {
+                Ok(Piece { buffer, offset, data, arena }) => {
+                    take(start, mirror.as_mut_ptr(), end - start);
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(model) = &mut feed.model {
+                        model.copy_from_slice(mirror);
+                    }
+                    // SAFETY: `data` is mapped upload memory of `end - start` bytes.
+                    unsafe { std::ptr::copy_nonoverlapping(mirror.as_ptr(), data, end - start) };
+                    feed.queued.push(Queued { buffer, offset, arena, at: 0, len: (end - start) as u64 });
+                    QUEUED.store(true, Ordering::Release);
+                    Ok(())
+                }
+                Err(want) => Err(want),
+            }
+        } else {
+            feed.queue_direct(start, start, end, None, &mut made)
+        };
+        if let Err(want) = queued {
             #[cfg(feature = "diagnostics")]
             {
                 feed.model = None;
@@ -403,17 +803,25 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
                  each list's submission over the ranges its binds read"
             );
         }
-        feed.heap = Some(Heap { start, end, shadow: shadow.clone() });
+        feed.mirror = mirror_buf.take();
+        feed.heap = Some(Heap { start, end, shadow: shadow.clone(), mapped });
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
         RANGE[0].store(start as u64, Ordering::Release);
         RANGE[1].store(end as u64, Ordering::Release);
         drop(feed);
         drop(made);
-        tracing::info!(
-            "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
-             title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
-        );
+        if mapped != 0 {
+            tracing::info!(
+                "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, written by the CPU where \
+                 the shaders read it at the title's announcements; no copies, nothing compared, nothing fetched back"
+            );
+        } else {
+            tracing::info!(
+                "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at \
+                 the title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
+            );
+        }
         return true;
     }
 }
@@ -497,6 +905,9 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut made: Option<Made> = None;
     // Whether this announcement is counted among those refused in part.
     let mut refused = false;
+    // With `RUST_HEAP_BIG=1`: the large ranges queued in this section, looked
+    // at once the lock is let go ([`big_note`]).
+    let mut big: Vec<(u64, usize, usize)> = Vec::new();
     loop {
         let mut feed = feed();
         let held = std::time::Instant::now();
@@ -510,29 +921,70 @@ pub fn written(address: usize, len: usize, event: Event) {
         let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
         // The range that wants upload memory, and where it begins.
         let mut wanted: Option<(Want, usize)> = None;
+        // A large range to send only what changed of (`RUST_HEAP_DEDUP=1`),
+        // with the heap's start: its bytes are read and compared with the
+        // lock let go ([`send_big`]), so this section ends at it.
+        let mut big_out: Option<(usize, usize, usize)> = None;
         if from < to {
             let pieces = outside(from, to, &feed.cards_own);
             let mut kept = 0;
             for (a, b) in pieces {
-                match feed.queue(start, a, b, &mut made) {
-                    Ok(()) => {
+                // Mapped: the bytes go where the shaders read them, with no
+                // copy queued and nothing for the copy queue to wait for.
+                if feed.write_mapped(a, b).is_some() {
+                    kept += b - a;
+                    count(2 * event as usize, 1);
+                    count(2 * event as usize + 1, (b - a) as u64);
+                    // Bytes kept for a large range here are no longer what the
+                    // card buffer holds, and a large range being compared with
+                    // the lock let go that meets this write is sent whole.
+                    if dedup_on() {
+                        feed.forget_sent(a, b);
+                        feed.mark_conflicts(a, b, None);
+                    }
+                    // With the check: the differing runs this covers are stated.
+                    #[cfg(feature = "diagnostics")]
+                    if let Feed { follow, model: Some(model), .. } = &mut *feed {
+                        follow.stated(a, b, event, model, start);
+                    }
+                    continue;
+                }
+                if b - a >= BIG && dedup_on() {
+                    big_out = Some((start, a, b));
+                    break;
+                }
+                // Any other copy forgets the kept bytes it writes over, and a
+                // large range being compared with the lock let go that it
+                // meets is sent whole instead ([`Feed::mark_conflicts`]).
+                if dedup_on() {
+                    feed.forget_sent(a, b);
+                }
+                let queued = feed.queue(start, a, b, &mut made).map(|()| b - a).map_err(|want| (want, a));
+                if queued.is_ok() && dedup_on() {
+                    feed.mark_conflicts(a, b, None);
+                }
+                match queued {
+                    Ok(sent) => {
                         kept += b - a;
                         count(2 * event as usize, 1);
-                        count(2 * event as usize + 1, (b - a) as u64);
+                        count(2 * event as usize + 1, sent as u64);
+                        if b - a >= BIG && big_on() {
+                            big.push(((a - start) as u64, a, b - a));
+                        }
                         // With the check: the differing runs this covers are stated.
                         #[cfg(feature = "diagnostics")]
                         if let Feed { follow, model: Some(model), .. } = &mut *feed {
                             follow.stated(a, b, event, model, start);
                         }
                     }
-                    Err(want) => {
-                        wanted = Some((want, a));
+                    Err((want, at)) => {
+                        wanted = Some((want, at));
                         break;
                     }
                 }
             }
             // The card's own bytes passed over in this section.
-            let passed = wanted.as_ref().map_or(to, |w| w.1) - from;
+            let passed = wanted.as_ref().map(|w| w.1).or(big_out.map(|b| b.1)).unwrap_or(to) - from;
             if kept < passed {
                 if !refused {
                     count(REFUSED, 1);
@@ -543,6 +995,24 @@ pub fn written(address: usize, len: usize, event: Event) {
         }
         drop(feed);
         count(HELD_US, held.elapsed().as_micros() as u64);
+        for (at, address, n) in big.drain(..) {
+            big_note(event, at, address, n);
+        }
+        if let Some((heap_start, a, b)) = big_out {
+            match send_big(heap_start, a, b, &mut made) {
+                Ok(sent) => {
+                    count(2 * event as usize, 1);
+                    count(2 * event as usize + 1, sent as u64);
+                    drop(made.take());
+                    if b >= end {
+                        return;
+                    }
+                    at = b;
+                    continue;
+                }
+                Err((want, from)) => wanted = Some((want, from)),
+            }
+        }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -583,7 +1053,30 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
-    feed().cards_own = joined;
+    let mut feed = feed();
+    // The card writes these itself: the bytes kept for large ranges there
+    // are no longer what the card buffer holds (a kept range never meets
+    // the set it was sent under, as announcements there are refused).
+    if !feed.last_sent.is_empty() || !feed.reserving.is_empty() {
+        for &(a, b) in &joined {
+            feed.forget_sent(a, b);
+            feed.mark_conflicts(a, b, None);
+        }
+    }
+    if !joined.is_empty() {
+        let mut ever = std::mem::take(&mut feed.ever_cards_own);
+        ever.extend_from_slice(&joined);
+        ever.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ever.len());
+        for (a, b) in ever {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        feed.ever_cards_own = merged;
+    }
+    feed.cards_own = joined;
 }
 
 /// The heap's named parts are now `named` (the title's frame heaps' buffers
@@ -1526,7 +2019,170 @@ pub(crate) fn line(frames: f64) {
         n(c[HELD_US]),
         n(c[FAULTED]),
     );
+    big_line();
+    dedup_line(frames);
     lie_line(frames);
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::changed_runs;
+
+    #[test]
+    fn unchanged_sends_nothing() {
+        let a = vec![7u8; 10 * 4096];
+        assert!(changed_runs(&a, &a, 4096, 0).is_empty());
+    }
+
+    #[test]
+    fn changed_pages_and_gap_joining() {
+        let last = vec![0u8; 20 * 4096 + 100];
+        let mut now = last.clone();
+        now[5] = 1; // page 0
+        now[3 * 4096] = 1; // page 3
+        now[19 * 4096 + 1] = 1; // page 19
+        // No joining: each page alone.
+        assert_eq!(changed_runs(&last, &now, 4096, 0), vec![(0, 4096), (3 * 4096, 4 * 4096), (19 * 4096, 20 * 4096)]);
+        // Joining gaps up to 2 pages: pages 0..4 become one run.
+        assert_eq!(changed_runs(&last, &now, 4096, 2 * 4096), vec![(0, 4 * 4096), (19 * 4096, 20 * 4096)]);
+    }
+
+    #[test]
+    fn longer_now_sends_the_tail() {
+        let last = vec![0u8; 2 * 4096];
+        let now = vec![0u8; 3 * 4096 + 10];
+        // The two pages past `last` touch, so they are one run.
+        assert_eq!(changed_runs(&last, &now, 4096, 0), vec![(2 * 4096, 3 * 4096 + 10)]);
+    }
+
+    #[test]
+    fn applying_runs_reproduces_now() {
+        // Applying the runs of `now` over `last` gives `now` exactly.
+        let mut seed = 12345u64;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..200 {
+            let n = 1 + (rand() % 70_000) as usize;
+            let m = 1 + (rand() % 70_000) as usize;
+            let last: Vec<u8> = (0..m).map(|_| (rand() % 3) as u8).collect();
+            let mut now: Vec<u8> = (0..n).map(|i| last.get(i).copied().unwrap_or(0)).collect();
+            for _ in 0..(rand() % 5) {
+                let i = (rand() as usize) % n;
+                now[i] = now[i].wrapping_add(1);
+            }
+            let gap = (rand() % 3) as usize * 4096;
+            let mut card: Vec<u8> = (0..n).map(|i| last.get(i).copied().unwrap_or(0xAA)).collect();
+            for (a, b) in changed_runs(&last, &now, 4096, gap) {
+                card[a..b].copy_from_slice(&now[a..b]);
+            }
+            assert_eq!(card, now);
+        }
+    }
+}
+
+/// Copies of at least this many bytes are looked at with `RUST_HEAP_BIG=1`.
+const BIG: usize = 1 << 20;
+/// Distinct large ranges kept (event, place, size); later new ones are not.
+const BIG_KEYS: usize = 32;
+/// Frame lines between two lines of the large ranges.
+const BIG_LINE_EVERY: u64 = 10;
+
+/// Opt-in diagnostic (`RUST_HEAP_BIG=1`): which announcements queue copies
+/// of [`BIG`] bytes or more, where in the card buffer and how often, and how
+/// much of each such range differs from what the same range held the time
+/// before (whether sending only the changed parts could save the copy).
+/// Comparing reads the whole range again: leave it off for FPS comparisons.
+fn big_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_HEAP_BIG").is_some())
+}
+
+#[derive(Default)]
+struct BigRange {
+    /// Times queued, and of them those compared with the time before.
+    count: u64,
+    compared: u64,
+    /// Over the compares: bytes and 4 KiB pages that differed, and pages.
+    differ_bytes: u64,
+    differ_pages: u64,
+    pages: u64,
+    /// The range's title bytes the last time, and room for this time's.
+    last: Vec<u8>,
+    scratch: Vec<u8>,
+}
+
+static BIG_RANGES: Mutex<Vec<((Event, u64, u64), BigRange)>> = Mutex::new(Vec::new());
+
+/// A copy of `len` title bytes at `address` (card buffer offset `at`) was
+/// queued for `event`: counted, and its bytes now compared with the last
+/// time's. Called with the feed's lock let go; title memory is read as it is
+/// now, which can be a little later than what was queued.
+fn big_note(event: Event, at: u64, address: usize, len: usize) {
+    let mut ranges = BIG_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (event, at, len as u64);
+    let i = match ranges.iter().position(|(k, _)| *k == key) {
+        Some(i) => i,
+        None if ranges.len() < BIG_KEYS => {
+            ranges.push((key, BigRange::default()));
+            ranges.len() - 1
+        }
+        None => return,
+    };
+    let r = &mut ranges[i].1;
+    r.count += 1;
+    r.scratch.resize(len, 0);
+    take(address, r.scratch.as_mut_ptr(), len);
+    if r.last.len() == len {
+        let (mut bytes, mut pages) = (0u64, 0u64);
+        for (now, before) in r.scratch.chunks(4096).zip(r.last.chunks(4096)) {
+            if now != before {
+                pages += 1;
+                bytes += now.iter().zip(before).filter(|(x, y)| x != y).count() as u64;
+            }
+        }
+        r.compared += 1;
+        r.differ_bytes += bytes;
+        r.differ_pages += pages;
+        r.pages += len.div_ceil(4096) as u64;
+    }
+    std::mem::swap(&mut r.last, &mut r.scratch);
+}
+
+/// Every [`BIG_LINE_EVERY`] frame lines with `RUST_HEAP_BIG=1`: the large
+/// ranges since the start, most bytes first.
+fn big_line() {
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    if !big_on() || LINES.fetch_add(1, Ordering::Relaxed) % BIG_LINE_EVERY != BIG_LINE_EVERY - 1 {
+        return;
+    }
+    let ranges = BIG_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    if ranges.is_empty() {
+        tracing::info!("heap big ranges: no copy of 1 MiB or more queued yet");
+        return;
+    }
+    let mut order: Vec<usize> = (0..ranges.len()).collect();
+    order.sort_unstable_by_key(|&i| std::cmp::Reverse(ranges[i].1.count * ranges[i].0.2));
+    for &i in order.iter().take(8) {
+        let ((event, at, len), r) = (&ranges[i].0, &ranges[i].1);
+        let (bytes_pct, pages_pct) = if r.compared > 0 {
+            (
+                100.0 * r.differ_bytes as f64 / (r.compared * len) as f64,
+                100.0 * r.differ_pages as f64 / r.pages as f64,
+            )
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        tracing::info!(
+            "heap big ranges: {event:?} at card offset {at} ({at:#x}), {len} bytes: queued {} times since the start; \
+             over {} compares with the time before, {bytes_pct:.1}% of bytes and {pages_pct:.1}% of 4 KiB pages differed",
+            r.count,
+            r.compared,
+        );
+    }
 }
 
 /// How the copies of the sends since the last line lie in the card buffer
@@ -1602,18 +2258,122 @@ pub(crate) fn queued() -> bool {
     QUEUED.load(Ordering::Acquire)
 }
 
-/// Drains queued fed-heap copies for submission `number` so `Host::submit`
-/// can batch them with disjoint `small_send` copies in one `copy_send` call.
-pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
-    let (queued, buffer) = {
-        let mut feed = feed();
-        QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
-        for q in &queued {
-            feed.staging.taken(q.arena, number);
+/// Whether `[a, b)` intersects any range in sorted disjoint `ranges`.
+fn intersects_sorted(a: usize, b: usize, ranges: &[(usize, usize)]) -> bool {
+    if a >= b || ranges.is_empty() {
+        return false;
+    }
+    let i = ranges.partition_point(|&(_, end)| end <= a);
+    ranges.get(i).is_some_and(|&(start, _)| start < b)
+}
+
+/// Sorts dirty offsets `(from, to)` (relative to `heap_start`), resolves all
+/// overlaps/adjacencies, and bridges gaps up to [`COALESCE_GAP`] bytes when
+/// `ever_cards_own` is populated and the gap never touches any GPU-owned range.
+fn coalesce_dirty(
+    heap_start: usize,
+    mut dirty: Vec<(usize, usize)>,
+    ever_cards_own: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    if dirty.is_empty() {
+        return dirty;
+    }
+    dirty.sort_unstable_by_key(|&(a, _)| a);
+    let can_bridge = !ever_cards_own.is_empty();
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(dirty.len().min(512));
+    for (a, b) in dirty {
+        if a >= b {
+            continue;
         }
-        let heap = feed.heap.as_ref()?;
-        (queued, heap.shadow.buffer.clone())
+        match out.last_mut() {
+            Some(last) if a <= last.1 => {
+                last.1 = last.1.max(b);
+            }
+            Some(last)
+                if can_bridge
+                    && a - last.1 <= COALESCE_GAP
+                    && b - last.0 <= COALESCE_SPAN_MAX
+                    && !intersects_sorted(heap_start + last.1, heap_start + a, ever_cards_own) =>
+            {
+                last.1 = b;
+            }
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Drains queued and mirror-coalesced fed-heap copies for submission `number`
+/// so `Host::submit` can batch them with disjoint `small_send` copies in one
+/// `copy_send` call.
+pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
+    let mut made: Option<Made> = None;
+    let (queued, buffer) = loop {
+        let mut want_next: Option<Want> = None;
+        let done = {
+            let mut feed = feed();
+            let Some(heap) = &feed.heap else {
+                QUEUED.store(false, Ordering::Release);
+                return None;
+            };
+            let heap_start = heap.start;
+            let buffer = heap.shadow.buffer.clone();
+            if !feed.dirty.is_empty() && feed.mirror.is_some() {
+                let raw_dirty = std::mem::take(&mut feed.dirty);
+                let spans = coalesce_dirty(heap_start, raw_dirty, &feed.ever_cards_own);
+                let mut staged = 0usize;
+                for &(a, b) in &spans {
+                    let len = (b - a) as u64;
+                    match feed.staging.cut_from(len, &mut made) {
+                        Ok(Piece { buffer: up, offset, data, arena }) => {
+                            let mirror = feed.mirror.as_ref().expect("checked");
+                            // SAFETY: `data` is mapped upload memory of `b - a` bytes.
+                            unsafe { std::ptr::copy_nonoverlapping(mirror[a..b].as_ptr(), data, b - a) };
+                            feed.queued.push(Queued { buffer: up, offset, arena, at: a as u64, len });
+                            staged += 1;
+                        }
+                        Err(want) => {
+                            want_next = Some(want);
+                            break;
+                        }
+                    }
+                }
+                if staged < spans.len() {
+                    feed.dirty.extend_from_slice(&spans[staged..]);
+                }
+            }
+            if want_next.is_none() {
+                QUEUED.store(false, Ordering::Release);
+                let queued = std::mem::take(&mut feed.queued);
+                for q in &queued {
+                    feed.staging.taken(q.arena, number);
+                }
+                Some((queued, buffer))
+            } else {
+                None
+            }
+        };
+        if let Some(res) = done {
+            drop(made);
+            break res;
+        }
+        drop(made.take());
+        let want = want_next.expect("checked");
+        match want.make() {
+            Some(m) => made = Some(m),
+            None => {
+                no_upload_memory();
+                let mut feed = feed();
+                feed.dirty.clear();
+                QUEUED.store(false, Ordering::Release);
+                let queued = std::mem::take(&mut feed.queued);
+                for q in &queued {
+                    feed.staging.taken(q.arena, number);
+                }
+                let buffer = feed.heap.as_ref()?.shadow.buffer.clone();
+                break (queued, buffer);
+            }
+        }
     };
     if queued.is_empty() {
         return None;
@@ -1629,22 +2389,9 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
 /// pieces taken by `number`. The submission's queue goes behind them where
 /// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
-    let (queued, buffer) = {
-        let mut feed = feed();
-        QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
-        for q in &queued {
-            feed.staging.taken(q.arena, number);
-        }
-        let Some(heap) = &feed.heap else { return };
-        (queued, heap.shadow.buffer.clone())
-    };
-    if queued.is_empty() {
+    let Some((queued, buffer)) = take_for_send(number) else {
         return;
-    }
-    if crate::cardzones::times() {
-        lie(&queued);
-    }
+    };
     let copies: Vec<CopyUp> = queued
         .iter()
         .map(|q| CopyUp {
@@ -1663,5 +2410,34 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
         if q.arena.is_none() {
             crate::host::retire(q.buffer);
         }
+    }
+}
+
+#[cfg(test)]
+mod coalesce_tests {
+    use super::*;
+
+    #[test]
+    fn merges_overlaps_touching_and_safe_gaps_only() {
+        let base = 0x1000_0000usize;
+        let gpu_own = vec![(base + 0x2000, base + 0x2100)];
+        let dirty = vec![
+            (0x0100, 0x0140),
+            (0x0120, 0x0180), // overlap
+            (0x0180, 0x0200), // touching
+            (0x0240, 0x0300), // 64B gap -> bridged
+            (0x1f00, 0x2000), // before gpu_own
+            (0x2100, 0x2200), // right after gpu_own -> NOT bridged across gpu_own!
+            (0x6000, 0x6100), // > 4096B gap -> NOT bridged
+        ];
+        let out = coalesce_dirty(base, dirty, &gpu_own);
+        assert_eq!(out, vec![(0x0100, 0x0300), (0x1f00, 0x2000), (0x2100, 0x2200), (0x6000, 0x6100)]);
+    }
+
+    #[test]
+    fn does_not_bridge_gaps_before_cards_own_is_known() {
+        let dirty = vec![(0x0100, 0x0140), (0x0160, 0x0180), (0x0120, 0x0150)];
+        let out = coalesce_dirty(0x1000, dirty, &[]);
+        assert_eq!(out, vec![(0x0100, 0x0150), (0x0160, 0x0180)]);
     }
 }

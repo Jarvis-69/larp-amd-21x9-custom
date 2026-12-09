@@ -1,3 +1,7 @@
+// Host candidate stop: each candidate loop also ends after 4095 candidates, the same way the loop ends when
+// Proceed() is done (the committed state as it stands, no cap flag, so the code after the walk takes the ray
+// as it would a finished one). A host pass is a candidate, not a node visit, so the console's own stop (kept
+// below, unchanged) let one ray run far longer here than on the console: a GPU hang (3592426e3e9142d8).
 // ca91c1392fd098a4, compute: ScreenProbes_TraceRays_BVH_Shared_ShaderBinning_WithFar. Its console code is d5f6125b52723fc9's
 // (the listings differ only in the container's words at 0x00-0x14), and this file is that program's replacement.
 // The screen probes' rays through the scene's ray-tracing structure, with a far segment: walks whose candidate body
@@ -990,7 +994,7 @@ void comp_main()
                             if ((0.0f <= rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                             {
                                 RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
-                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq1;
+                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq1;
                                 rq1.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 218u, rq_ray);
                                 uint rq1_passes = 0u;
                                 while (rq1.Proceed())
@@ -998,6 +1002,12 @@ void comp_main()
                                     // The walk's stop (console 0xa24-0xa4c): the count + 1, then s_cmp_le_u32 cap (+0x78), count;
                                     // at the cap the flag v42 is all ones and the walk leaves.
                                     rq1_passes += 1u;
+                                    // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                    if (rq1_passes >= 4095u)
+                                    {
+                                        rq1.Abort();
+                                        break;
+                                    }
                                     if (_1170 <= rq1_passes)
                                     {
                                         _1538 = 4294967295u;
@@ -2217,13 +2227,19 @@ void comp_main()
                                     if ((0.0f <= rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                     {
                                         RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
-                                        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq2;
+                                        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq2;
                                         rq2.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 218u, rq_ray);
                                         while (rq2.Proceed())
                                         {
                                             // The walk's stop (console 0x16f8, 0x1700, 0x18bc): the count + 1, kept as v22,
                                             // then s_cmp_gt_u32 cap (+0x78), count: the walk goes on while the cap is above it.
                                             _4820 += 1u;
+                                            // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                            if (_4820 >= 4095u)
+                                            {
+                                                rq2.Abort();
+                                                break;
+                                            }
                                             if (!(_1170 > _4820))
                                             {
                                                 rq2.Abort();
@@ -2668,13 +2684,19 @@ void comp_main()
                                             if ((0.0f <= rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
-                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq3;
+                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq3;
                                                 rq3.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 218u, rq_ray);
                                                 while (rq3.Proceed())
                                                 {
                                                     // The walk's stop (console 0x22a8, 0x22b0, 0x246c): the count + 1, kept as v22,
                                                     // then s_cmp_gt_u32 cap (+0x78), count: the walk goes on while the cap is above it.
                                                     _7757 += 1u;
+                                                    // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                                    if (_7757 >= 4095u)
+                                                    {
+                                                        rq3.Abort();
+                                                        break;
+                                                    }
                                                     if (!(_1170 > _7757))
                                                     {
                                                         rq3.Abort();
@@ -3796,7 +3818,7 @@ void comp_main()
                             if ((0.0f <= rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                             {
                                 RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
-                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> rq4;
+                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq4;
                                 rq4.TraceRayInline(scene2, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
                                 uint rq4_passes = 0u;
                                 while (rq4.Proceed())
@@ -3804,6 +3826,12 @@ void comp_main()
                                     // The walk's stop (console 0x316c-0x3194): the count + 1, then s_cmp_le_u32 cap (+0x78), count;
                                     // at the cap the flag v47 is all ones and the walk leaves.
                                     rq4_passes += 1u;
+                                    // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                    if (rq4_passes >= 4095u)
+                                    {
+                                        rq4.Abort();
+                                        break;
+                                    }
                                     if (_1170 <= rq4_passes)
                                     {
                                         _11079 = 4294967295u;
@@ -4090,7 +4118,7 @@ void comp_main()
                                 if ((0.0f <= rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                 {
                                     RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
-                                    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> rq5;
+                                    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq5;
                                     rq5.TraceRayInline(scene2, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
                                     uint rq5_passes = 0u;
                                     while (rq5.Proceed())
@@ -4098,6 +4126,12 @@ void comp_main()
                                         // The walk's stop (console 0x3ab4-0x3adc): the count + 1, then s_cmp_le_u32 cap (+0x78), count;
                                         // at the cap the flag v49 is all ones and the walk leaves.
                                         rq5_passes += 1u;
+                                        // Host candidate stop (header): ends the query as a finished one, no cap flag.
+                                        if (rq5_passes >= 4095u)
+                                        {
+                                            rq5.Abort();
+                                            break;
+                                        }
                                         if (_1170 <= rq5_passes)
                                         {
                                             _13528 = 4294967295u;
