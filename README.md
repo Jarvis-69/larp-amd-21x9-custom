@@ -1,83 +1,114 @@
-# larp-amd
+# larp-amd · RX 6000 · 21:9 · custom
 
-larp is a compatibility layer that runs Xbox Series titles natively on Windows, from files you supply. **larp-amd** is a fork of it that runs well on **AMD Radeon** cards (RX 6000, RX 7000, RX 9000), and it works on NVIDIA and Intel too.
+> larp-amd réglé sur mesure pour une Radeon RX 6000 et un écran ultrawide 21:9 : pull requests en avance, patchs maison et fichiers de réglages prêts à copier.
 
-**This repository contains no game files, code or assets.** You supply your own. larp-amd is not affiliated with or endorsed by any game developer or publisher.
+*English: a personal build of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6.1 tuned for RDNA 2 Radeon cards (RX 6000) and 21:9 screens, with unmerged pull requests, a few patches of its own and its settings files at their game-folder paths. Not an official release. The notes below are in French.*
 
-**[⬇ Download the latest release](https://github.com/iceboerg00/larp-amd/releases/latest)** — one zip, ready to run.
+Ce dépôt est un fork personnel de [larp-amd](https://github.com/iceboerg00/larp-amd), la variante AMD de la couche de compatibilité [larp](https://github.com/larpcity/larp). Il part de larp-amd 4.6.1 et y ajoute des pull requests pas encore fusionnées et quelques patchs maison. Il contient aussi les fichiers de réglages utilisés, rangés aux mêmes emplacements que dans le dossier du jeu.
 
----
+Tout est réglé et mesuré sur une seule machine :
 
-## Quick start
-
-1. **Unpack** the zip into a new, empty folder. Updating? Use a new folder too and copy your old `data\` folder into it (your saves and settings).
-2. **Open `launcher.cmd`.**
-3. On the **Start** tab: **Browse...** to the folder with your files, then press **"Use the recommended settings for this PC"**.
-4. Press **Start game**.
-
-The first start builds the shaders for your card once. That takes 10–30 minutes, and the panel at the top counts it; nothing is frozen. Later starts take seconds.
-
-While running: **F10** opens the graphics settings (the same as the launcher's Graphics tab), **F9** shows the frame rate and memory use.
-
-| Your card | Console the launcher picks |
+| Pièce | Modèle |
 |---|---|
-| 12 GB or more | Xbox Series X: the full picture |
-| 8–10 GB | Xbox Series S: lower detail, textures one level down |
+| Carte graphique | Radeon RX 6900 XT (RDNA 2, 16 Go), pilote Adrenalin 26.11.2 |
+| Processeur | Ryzen 9 5900X, 32 Go de mémoire |
+| Écran | 3440x1440 (21:9) |
 
-Laptops and PCs with a CPU's built-in graphics: in **Windows Settings → System → Display → Graphics**, set `bin\larp.exe` to **High performance**.
+Ce n'est pas une version officielle. Si vous signalez un problème à larp-amd ou à LarpCity, précisez que vous utilisez cette version.
 
----
+**Ce dépôt ne contient aucun fichier, code ou élément du jeu.** Vous fournissez les vôtres, comme avec larp-amd.
 
-## The launcher
+## Ce que ça donne
 
-| Tab | What is there |
+Les mesures viennent des journaux `logs\play.log` de vraies parties. Les réglages ont un peu changé d'une ligne à l'autre. Pour comparer des scènes différentes, le temps par image est ramené à 7 000 objets dessinés par image (environ 0,78 ms par millier d'objets).
+
+| Version | Temps par image, à charge égale | Images calculées par seconde (médiane) |
+|---|---|---|
+| larp-amd 4.6.1 | 39,7 ms | 25,2 |
+| + PR #832 à #835, #661, #720, #873 et #444 | 33,6 à 34,1 ms | 28,4 à 29,6 |
+| + rendu à 0,54 | 31,3 à 31,8 ms | 31,7 à 33,5 |
+| + #134, #911, anisotropie 16x, effets aux valeurs de la console | à mesurer | à mesurer |
+
+Avec la génération d'images XeSS 2x, cela donne environ 63 images affichées par seconde (médiane), contre environ 50 avec larp-amd 4.6.1.
+
+En ville très dense (11 000 à 12 600 objets par image), la base descend vers 22 images par seconde : c'est la limite de la carte.
+
+## Ce qui change dans le moteur
+
+Pull requests de larp-amd intégrées, pas encore fusionnées dans la 4.6.1 :
+
+| PR | Ce qu'elle apporte | Auteur |
+|---|---|---|
+| [#832](https://github.com/iceboerg00/larp-amd/pull/832) | Moins d'attentes entre les files de la carte, géométrie envoyée d'un bloc | oopsmishap |
+| [#833](https://github.com/iceboerg00/larp-amd/pull/833) | Shaders traduits plus rapides (comprend [#731](https://github.com/iceboerg00/larp-amd/pull/731) de TibixDev) | oopsmishap, TibixDev, SteamEngineAmur |
+| [#834](https://github.com/iceboerg00/larp-amd/pull/834) | Priorités de résidence en mémoire de la carte | oopsmishap |
+| [#835](https://github.com/iceboerg00/larp-amd/pull/835) | Optimisations processeur reprises de LarpCity | oopsmishap |
+| [#661](https://github.com/iceboerg00/larp-amd/pull/661) | Sortie ultrawide native et placement du HUD | addi1000 |
+| [#720](https://github.com/iceboerg00/larp-amd/pull/720) | Plus de contours bleus sur l'eau la nuit | TibixDev |
+| [#873](https://github.com/iceboerg00/larp-amd/pull/873) | Boucles de ray tracing plafonnées et gardes contre les blocages de la carte | shadow9owo |
+| [#444](https://github.com/iceboerg00/larp-amd/pull/444) | Plus de textures périmées après une réinitialisation du rendu | TibixDev |
+| [#134](https://github.com/iceboerg00/larp-amd/pull/134) | Les archives du jeu sont lues en parallèle, pour que la qualité HD arrive plus vite | SleepyYui |
+| [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Les boucles des shaders traduits sortent proprement à leur limite : moins de registres gaspillés sur AMD, environ 1,3 ms de moins par image sur une RX 6700 XT, surtout sur le shader des ombres | mahhnameisjeff |
+
+Patchs maison, dans le code :
+
+- **Maintien de la distance de détail** : le jeu remet `lod_scale` à 1 au démarrage, et ce patch garde la valeur choisie. Il est repris de [larpcity/larp#1937](https://github.com/larpcity/larp/pull/1937).
+- **Curseur caché** sur l'image pendant le jeu à la manette.
+- **Filtrage anisotrope minimal** (`LARP_ANISOTROPY`) : il rend plus nettes au loin les textures du sol et des routes. Seuls les filtres que le jeu a déjà faits anisotropes sont relevés.
+
+Clés maison ajoutées au lanceur `bin/launch.ps1`, à régler dans `options.ini` :
+
+| Clé | Valeurs | Effet |
+|---|---|---|
+| `upscaler_scale` | `default`, ou de 0.33 à 1 | Échelle de rendu fine, entre les paliers du menu F10 |
+| `anisotropy` | `default`, 2, 4, 8 ou 16 | Filtrage anisotrope minimal |
+| `card_times` | `off` ou `on` | Mesure du temps de la carte par partie de l'image, dans le journal |
+| `virtual_hud` | `off` ou `on` | HUD virtuel expérimental de #661 (il réinitialise le rendu vers 30 s) |
+
+## Les fichiers de réglages
+
+Ils sont rangés comme dans le dossier du jeu :
+
+| Dans ce dépôt | Rôle |
 |---|---|
-| **Start** | Folder with your files, recommended settings for your PC, console, language |
-| **Graphics** | Resolution (ultrawide included), display, frame-rate cap, upscaler, frame generation, low latency, detail |
-| **Controls** | Mouse and keyboard, button prompts (key caps, PlayStation, Xbox), your keys |
-| **Problems** | One fix per symptom, expert settings apart, one button back to the defaults |
+| [`bin/launch.ps1`](bin/launch.ps1) | Le lanceur de larp-amd 4.6.1, avec les clés maison |
+| [`options.ini`](options.ini) | Les options de lancement : 60 images par seconde au plus, génération d'images XeSS 2x, rendu à 0,54, anisotropie 16x, `pipeline_wait = 8`, `game_taa = keep` |
+| [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | Les réglages graphiques du jeu, que le menu F10 modifie aussi |
 
-Every setting says what it does under it. Options that do nothing on your card are hidden.
+Les réglages du jeu en bref :
 
-**Frame generation:** Intel XeSS 2x by default, on every card. FSR 2x is one pick away and is then paced by AMD's own swap chain.
+- **Image** : agrandisseur FSR en mode équilibré, mais rendu forcé à 0,54 de la définition (environ 1856x784) par `upscaler_scale`, netteté 0,5. La génération d'images XeSS 2x (`xess_fg = 2`) remplace celle du menu.
+- **Relevés pour la qualité** : ombres du soleil en ultra, textures HD chargées plus vite (`max_tex_upgrades_per_frame = 40` au lieu de 5, `tex_lod_scale_global = 1.5`), objets lointains (imposteurs) en high.
+- **Aux valeurs de la console** : diffusion sous la peau, relief des surfaces (POM), transmission de la lumière, voitures en haute définition, distance de détail.
+- **Baissés pour la fluidité** : ombres locales, particules, volumétrie, tessellation, décalques, miroirs, fourrure, cheveux et herbe. Les ombres dynamiques en ray tracing sont coupées, car elles coûtent très cher.
+- **Écran** : plein écran sans bordure, HUD aux bords de l'écran. `resolution = 3440x1440` et `language = fr` sont à adapter à votre écran et à votre langue.
 
----
+## Installer
 
-## Something goes wrong?
+1. Installez [larp-amd 4.6.1](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1) en suivant ses instructions.
+2. Compilez cette version (voir plus bas), puis copiez :
+   - `target\release\larp.exe` dans `bin\`, en gardant l'original sous un autre nom ;
+   - le contenu de `target\shader-replace\` dans `bin\shader-replace\`.
+3. Faites une copie de vos `bin\launch.ps1`, `options.ini` et `data\7952987A\settings.ini`, puis remplacez-les par ceux de ce dépôt.
+4. Au premier lancement, tous les shaders sont recompilés, car le traducteur a changé (#833, #911). Comptez 20 à 40 minutes sur l'écran d'accueil. Les lancements suivants sont rapides.
 
-| Symptom | What to do |
-|---|---|
-| Crash while the shaders are built (RX 9000, `amdxc64.dll`) | Fixed in 4.6. Using an older build? Set **Problems → Shader wave width → 32**. |
-| Crash right after the shaders, or later: `exit -2005270523` (the graphics card lost) | Keep **Problems → GPU crash data** on: larp learns from the crash and the next start avoids it. Still happening? Send the logs. |
-| Short stutters while driving | **Problems → Pipeline wait → 8 ms** |
-| Map or pause menu stays blue (8 GB cards) | Fixed in 4.6; else set `stream_budget = default` in `options.ini` |
-| FSR frame generation stutters, flickers or shows black frames | **Problems → Frame generation pacing → larp**, and turn off AMD Adrenalin's global Anti-Lag for larp |
-| "memory allocation of ... bytes failed" | Set Windows' page file to "System managed" (larp needs about 11 GB) |
-| RX 5000, Vega or GTX 10 cards | Not supported: mesh shaders are needed (RX 6000 / RTX 2000 or newer) |
+## Compiler
 
-**Reporting a bug:** in the launcher press **"Zip logs for a report"** (your Windows user name is taken out) and attach the zip to an [issue](https://github.com/iceboerg00/larp-amd/issues), with your card, driver version, CPU, RAM and the console you play as.
-
-> ⚠️ **Never run commands or scripts posted in issue comments**, especially lines with `iex`, `irm` or `powershell`. Bot accounts post malware here disguised as fixes. Real fixes come in a release.
-
----
-
-## Building from source
-
-Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio 2022 C++ build tools and the Windows SDK (`dxc.exe`).
+Il faut Rust (la version est fixée par `rust-toolchain.toml`) et le compilateur dxc du Windows SDK, pour les shaders de remplacement.
 
 ```powershell
 cargo build --release -p larp
 ```
 
-Copy `target\release\larp.exe` into the `bin\` folder of a release package. Every `LARP_*` switch is listed in [docs/environment-variables.md](docs/environment-variables.md).
+## Prudence
 
----
+- Ne changez pas le mode de l'agrandisseur dans F10 pendant une partie. Changez-le, puis relancez le jeu. Sinon le rendu se dégrade jusqu'au redémarrage (voir [#717](https://github.com/iceboerg00/larp-amd/issues/717)).
+- Gardez `fg_proxy = off`. La génération d'images FSR par la swap chain AMD a fait planter la RX 6900 XT deux fois. La FSR avec le rythme de larp était moins fluide. XeSS reste le meilleur choix sur cette carte.
+- Téléchargez larp et larp-amd uniquement depuis leurs pages GitHub officielles.
+- N'exécutez jamais une commande trouvée dans un commentaire de ticket, du genre `iex (irm ...)`. Des commentaires piégés de ce type circulent sous les tickets de LarpCity.
 
-## Credits and license
+## Crédits et licence
 
-- **[larp](https://github.com/larpcity/larp)** and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork this one builds on, with their contributors.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of larp.
-- **[Darner](https://github.com/tyr0nsur/Darner)** (DualSense, button prompts, mouse camera) and **MrEikka/jaxe** (RX 6000 fixes).
-- Everyone whose pull requests are in larp-amd: see the [contributors](https://github.com/iceboerg00/larp-amd/graphs/contributors) and each release's notes.
+Tout le travail de fond revient aux équipes de [larp](https://github.com/larpcity/larp) et de [larp-amd](https://github.com/iceboerg00/larp-amd), ainsi qu'aux auteurs des pull requests citées plus haut. Ce dépôt n'est qu'un assemblage et un réglage. Le README d'origine de larp-amd, en anglais, est [sur son dépôt](https://github.com/iceboerg00/larp-amd#readme), et sa documentation est dans [`docs/`](docs/).
 
-Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+La licence est celle de larp : [GPL-3.0-or-later](LICENSE).
