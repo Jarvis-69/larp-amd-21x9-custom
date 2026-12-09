@@ -32,7 +32,7 @@ The measurements come from the `logs\play.log` files of real sessions. The setti
 | Test 3: + LarpCity's submission, streaming and shadow fixes, depth of field, vignette and film grain off | 26.5 | 24.6 |
 | Stable 2: + larp.exe DPI aware (measured before the textures-at-speed patch) | 30.9 | 30.6 |
 
-The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the stable 2 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest.
+The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the stable 2 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest. Test 5 puts it back to the console's 1.
 
 With XeSS 2x frame generation, this gives about 63 FPS shown (median) with the 0.54 render scale, about 54 with the balanced render, about 48 in the dense city of the test 3 session and about 61 in the stable 2 session, against about 50 with larp-amd 4.6.1.
 
@@ -72,13 +72,13 @@ larp-amd pull requests included, not yet merged into 4.6.1:
 | [#3953](https://github.com/larpcity/larp/pull/3953) | F10 switches for the vignette, film grain and lens flares | DrinkYourKoolAid, gamingwithhomie |
 | [#3108](https://github.com/larpcity/larp/pull/3108) | Cutscenes on a screen wider than 16:9: the interface's black strips are left out, so the picture keeps its own bars across the whole width, without a second, deeper pair in the middle 16:9 (since test 5) | BigChenga1 |
 
-Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`). Every anisotropic filter of the game uses at least the chosen number of samples, here 16, the maximum. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
+Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`, the `anisotropy` key). Every anisotropic filter of the game uses at least the chosen number of samples, up to 16. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. Since test 5, the supplied `options.ini` leaves it at `default`, the game's own filtering, so as not to go above the console. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
 
 Own patch, since stable 2: **DPI awareness**. larp.exe has no DPI manifest, so at a display scale other than 100% Windows scaled its window: the picture went through a scaled composition, a little softer, with a one-pixel bar at the right edge of a 3440x1440 screen at 125%. larp.exe now declares itself DPI aware when it starts, and the "Override high DPI scaling" compatibility option is no longer needed.
 
-Own patch, since stable 2: **textures kept rising at speed** (`texture_speed_drop`, F10 Picture page). While the camera moves faster than a threshold, the game's texture streaming stops raising textures to finer levels and lowers the ones on their way up, so HD arrives only once you slow down. With `texture_speed_drop = off` the threshold is held far above any speed, so textures keep rising while driving or flying; `on` puts the game's value back, live. The streaming memory budget is not touched. The log gives the game's threshold and, every five minutes, how much of the time was spent over it.
+Own patch, since stable 2: **textures kept rising at speed** (`texture_speed_drop`, F10 Picture page). While the camera moves faster than a threshold, the game's texture streaming stops raising textures to finer levels and lowers the ones on their way up, so HD arrives only once you slow down. With `texture_speed_drop = off` the threshold is held far above any speed, so textures keep rising while driving or flying; `on` puts the game's value back, live. The streaming memory budget is not touched. The log gives the game's threshold and, every five minutes, how much of the time was spent over it. Since test 5, the supplied `settings.ini` keeps `on`, the console's behaviour.
 
-Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Here it holds 1.5.
+Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Since test 5, the supplied `settings.ini` leaves `lod_scale = default`, the console's value, so the hold does nothing.
 
 Own keys added to the `bin/launch.ps1` launcher, set in `options.ini`:
 
@@ -96,7 +96,7 @@ They are laid out as in the game folder:
 | In this repository | Role |
 |---|---|
 | [`bin/launch.ps1`](bin/launch.ps1) | larp-amd 4.6.1's launcher, with the own keys |
-| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, 16x anisotropy, `pipeline_wait = 8`, `game_taa = keep` |
+| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, `pipeline_wait = 8`, `game_taa = keep` |
 | [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | The game's graphics settings, which the F10 menu also changes |
 
 Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus in English; change it to your language if you like (`fr`, `de`, `pl`, `tr`, `zh-CN`, `zh-TW`). The game's own language does not come from these files.
@@ -104,7 +104,7 @@ Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus
 ## Visual settings: differences from larp-amd
 
 <!-- reglages:debut -->
-larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd.
+larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd. Since test 5, no setting goes above the game's own value on the console (Series X).
 
 **Sharper or more detailed than larp-amd**
 
@@ -112,15 +112,9 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 |---|---|---|---|
 | Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | balanced: 0.58, about 2000x832 | Finer picture |
 | FSR sharpening (`upscaler_sharpening`) | off | 0.5 | Sharper picture |
-| Object detail distance (`lod_scale`) | 1 | 1.5 | Objects and trees detailed further away. The game resets this distance to 1 when it starts: a patch of the fork holds it |
-| Texture distance (`tex_lod_scale_global`) | 1 | 1.5 | HD textures further away |
-| Textures upgraded to HD per frame (`max_tex_upgrades_per_frame`) | 5 | 40 | HD arrives sooner |
-| Distant objects as impostors (`imposter_quality`) | medium | high | Finer distance |
-| Anisotropic filtering (`anisotropy`, in `options.ini`) | the game's, mostly 4x | at least 16x | Ground and roads sharper in the distance |
 | Motion blur (`motion_blur`) | on | off | Sharp picture in motion |
 | Depth of field (`depth_of_field`) | on | off | The whole picture stays sharp, with no blur in the foreground or far away |
 | Film grain (`film_grain`) | on | off | Picture without grain (experimental setting) |
-| Textures at speed (`texture_speed_drop`) | lowered while the camera moves fast | kept rising | HD textures also while driving or flying (new in stable 2) |
 
 **Less sharp or less detailed than larp-amd, for FPS**
 
@@ -158,7 +152,7 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Window (`borderless`) | as it is | borderless fullscreen |
 | Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
-Three settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off) and terrain shadows (0). All the others stay at `default`, as in larp-amd: sun shadows, reflections, lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
+Four settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off), terrain shadows (0) and textures at speed (`texture_speed_drop = on`: lowered while the camera moves fast, as on the console). All the others stay at `default`, as in larp-amd: sun shadows, object and texture distances, texture upgrades per frame, impostors, anisotropic filtering, reflections, lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
 <!-- reglages:fin -->
 
 ## Install
@@ -195,7 +189,7 @@ cargo build --release -p larp
 | [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
 | [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed |
 | [amd-4.6.1-stable.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.3) | stable | 2026-12-09 | Stable 2 with larp's menus in English in the supplied `settings.ini` (`language = en`). Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
-| [amd-4.6.1-test.5](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.5) | test | 2026-12-09 | Stable 3 + LarpCity #3108 (no more partial black bars in cutscenes) and the virtual HUD on (the whole HUD at the screen edges, without the dark rectangle above the map) |
+| [amd-4.6.1-test.5](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.5) | test | 2026-12-09 | Stable 3 + LarpCity #3108 (no more partial black bars in cutscenes) and the virtual HUD on (the whole HUD at the screen edges, without the dark rectangle above the map), with no setting above the console's (Series X) value |
 
 A new feature first goes through a test version. It joins the stable one once played without trouble.
 
