@@ -533,12 +533,15 @@ static COPIES_UNSIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::At
 static COPY_WAITS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Since the last frame line: per [`CopyClass`], the copies the copy queue
-/// was sent and their bytes; then its lists (each an `ExecuteCommandLists`
-/// call of its own) and its fence signals.
-static COPY_COUNTS: [std::sync::atomic::AtomicU64; 2 * COPY_CLASSES + 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2 * COPY_CLASSES + 2];
+/// was sent and their bytes (with those sent on the graphics queue in its
+/// place, [`Host::copy_send_graphics`]); then its lists (each an
+/// `ExecuteCommandLists` call of its own), its fence signals, and the lists
+/// of copies sent on the graphics queue in its place.
+static COPY_COUNTS: [std::sync::atomic::AtomicU64; 2 * COPY_CLASSES + 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2 * COPY_CLASSES + 3];
 const COPY_LIST_COUNT: usize = 2 * COPY_CLASSES;
 const COPY_SIGNAL_COUNT: usize = 2 * COPY_CLASSES + 1;
+const COPY_GRAPHICS_COUNT: usize = 2 * COPY_CLASSES + 2;
 
 /// What a copy on the copy queue carries (for the counts only).
 #[derive(Clone, Copy)]
@@ -625,6 +628,66 @@ fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
         let c = &copies[i];
         (c.to.as_raw() as usize, c.at, c.len)
     })
+}
+
+/// Records run `run` of `copies` ([`copy_runs`]) into `list`, counted by
+/// class in `local` (copies, bytes). With `opt` (`LARP_OPT_COPY_BATCH`) the
+/// run's copies are sorted by destination and source and those that follow
+/// on in both are joined (a run's copies write no byte twice).
+///
+/// # Safety
+///
+/// `list` is open, and the buffers stay live until it has run.
+unsafe fn record_copy_run(
+    list: &ID3D12GraphicsCommandList,
+    copies: &[CopyRef<'_>],
+    run: &mut [usize],
+    opt: bool,
+    local: &mut [u64; 2 * COPY_CLASSES],
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        if opt {
+            if run.len() > 2 {
+                run.sort_unstable_by_key(|&i| {
+                    let c = &copies[i];
+                    (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at)
+                });
+            }
+            let mut i = 0;
+            while i < run.len() {
+                let first = &copies[run[i]];
+                let mut len = first.len;
+                let to_raw = first.to.as_raw();
+                let from_raw = first.from.as_raw();
+                while i + 1 < run.len() {
+                    let next = &copies[run[i + 1]];
+                    if next.class as usize == first.class as usize
+                        && next.to.as_raw() == to_raw
+                        && next.from.as_raw() == from_raw
+                        && first.at + len == next.at
+                        && first.offset + len == next.offset
+                    {
+                        len += next.len;
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                list.CopyBufferRegion(first.to, first.at, first.from, first.offset, len);
+                local[2 * first.class as usize] += 1;
+                local[2 * first.class as usize + 1] += len;
+                i += 1;
+            }
+        } else {
+            for &idx in run.iter() {
+                let copy = &copies[idx];
+                list.CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
+                local[2 * copy.class as usize] += 1;
+                local[2 * copy.class as usize + 1] += copy.len;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -895,7 +958,7 @@ mod copy_runs_tests {
 /// submissions put behind it ([`Host::behind_copies`]) with those it had
 /// not reached. Said only when there is something to say.
 pub(crate) fn copy_line(frames: f64) {
-    let c: [u64; 2 * COPY_CLASSES + 2] = std::array::from_fn(|i| COPY_COUNTS[i].swap(0, Ordering::Relaxed));
+    let c: [u64; 2 * COPY_CLASSES + 3] = std::array::from_fn(|i| COPY_COUNTS[i].swap(0, Ordering::Relaxed));
     let waits = COPY_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
@@ -908,7 +971,7 @@ pub(crate) fn copy_line(frames: f64) {
         tracing::info!(
             "the copy queue per frame (LARP_CARD_TIMES): copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
              ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
-             signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
+             signals; host submissions put behind it {:.1}, of them {:.1} it had not reached; lists of copies sent on the graphics queue in its place {:.1}",
             h.0,
             h.1,
             o.0,
@@ -921,12 +984,13 @@ pub(crate) fn copy_line(frames: f64) {
             n(c[COPY_SIGNAL_COUNT]),
             n(waits[0]),
             n(waits[1]),
+            n(c[COPY_GRAPHICS_COUNT]),
         );
     } else {
         tracing::debug!(
             "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
              ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
-             signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
+             signals; host submissions put behind it {:.1}, of them {:.1} it had not reached; lists of copies sent on the graphics queue in its place {:.1}",
             h.0,
             h.1,
             o.0,
@@ -939,6 +1003,7 @@ pub(crate) fn copy_line(frames: f64) {
             n(c[COPY_SIGNAL_COUNT]),
             n(waits[0]),
             n(waits[1]),
+            n(c[COPY_GRAPHICS_COUNT]),
         );
     }
 }
@@ -7179,6 +7244,23 @@ fn coalesce_sends() -> bool {
     })
 }
 
+/// Whether the bytes going up that the copy queue would carry (pieces, taken
+/// buffers, buffer objects, the fed heap) go on the graphics queue instead,
+/// in a list at the front of the submission's coalesced batch, where there is
+/// one ([`coalesce_sends`]; [`Host::copy_send_graphics`]):
+/// `LARP_COPIES_ON_GRAPHICS`, default on; `0`/`off` sends them to the copy
+/// queue as before.
+fn copies_on_graphics() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_COPIES_ON_GRAPHICS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "perf: bytes going up on the graphics queue, in the submission's batch, not the copy queue (LARP_COPIES_ON_GRAPHICS)");
+        on
+    })
+}
+
 /// Closed helper command lists built during a `GRAPHICS` submission that will
 /// be prepended into its `ExecuteCommandLists` call to avoid separate
 /// `ExecuteCommandLists` (`vkQueueSubmit`) round-trips.
@@ -7592,8 +7674,13 @@ impl Host {
     /// clones and batched retirement. Returns any readback-object uploads
     /// (`owned`) for the caller to submit on the GRAPHICS queue in their
     /// original position after `texture_send` ([`Host::send_readback_owned`]).
-    fn small_and_heap_send(&self, number: u64) -> Vec<crate::shadow::OwnedSend> {
+    ///
+    /// With `prelude` (the submission's coalesced batch on the graphics queue)
+    /// and [`copies_on_graphics`], the copies go there instead, at the front of
+    /// the batch ([`Host::copy_send_graphics`]).
+    fn small_and_heap_send(&self, number: u64, prelude: Option<&mut PreludeSends>) -> Vec<crate::shadow::OwnedSend> {
         let _zone = larp_tracy::zone!("small_and_heap_send");
+        let prelude = prelude.filter(|_| copies_on_graphics());
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -7612,8 +7699,13 @@ impl Host {
         let total = pieces.len() + up_copies + heap.as_ref().map_or(0, |(q, _)| q.len());
         if total > 0 {
             if !pieces.is_empty() {
+                // The pieces' chunks mapped first: on the graphics queue, ahead of
+                // the batch the copies join there (queue order), or ahead of the
+                // copy queue's copies, which go behind them.
                 crate::sparse::send(self);
-                self.copies_behind_tiles();
+                if prelude.is_none() {
+                    self.copies_behind_tiles();
+                }
             }
             let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(total);
             for c in &pieces {
@@ -7651,7 +7743,13 @@ impl Host {
                     });
                 }
             }
-            self.copy_send_refs(number, &copies);
+            let on_graphics = prelude.is_some();
+            if !prelude.is_some_and(|prelude| self.copy_send_graphics(number, &copies, prelude)) {
+                if on_graphics && !pieces.is_empty() {
+                    self.copies_behind_tiles();
+                }
+                self.copy_send_refs(number, &copies);
+            }
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -7898,49 +7996,9 @@ impl Host {
         if runs.is_empty() {
             return;
         }
-        let emit_run = |list: &ID3D12GraphicsCommandList,
-                        run: &mut [usize],
-                        local: &mut [u64; 2 * COPY_CLASSES]| unsafe {
-            if opt {
-                if run.len() > 2 {
-                    run.sort_unstable_by_key(|&i| {
-                        let c = &copies[i];
-                        (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at)
-                    });
-                }
-                let mut i = 0;
-                while i < run.len() {
-                    let first = &copies[run[i]];
-                    let mut len = first.len;
-                    let to_raw = first.to.as_raw();
-                    let from_raw = first.from.as_raw();
-                    while i + 1 < run.len() {
-                        let next = &copies[run[i + 1]];
-                        if next.class as usize == first.class as usize
-                            && next.to.as_raw() == to_raw
-                            && next.from.as_raw() == from_raw
-                            && first.at + len == next.at
-                            && first.offset + len == next.offset
-                        {
-                            len += next.len;
-                            i += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    list.CopyBufferRegion(first.to, first.at, first.from, first.offset, len);
-                    local[2 * first.class as usize] += 1;
-                    local[2 * first.class as usize + 1] += len;
-                    i += 1;
-                }
-            } else {
-                for &idx in run.iter() {
-                    let copy = &copies[idx];
-                    list.CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
-                    local[2 * copy.class as usize] += 1;
-                    local[2 * copy.class as usize + 1] += copy.len;
-                }
-            }
+        // SAFETY (each call): an open list; the buffers live until submission `number` has finished.
+        let emit_run = |list: &ID3D12GraphicsCommandList, run: &mut [usize], local: &mut [u64; 2 * COPY_CLASSES]| unsafe {
+            record_copy_run(list, copies, run, opt, local);
         };
         let mut first_list: Option<Small> = None;
         if opt && runs.len() > 1 {
@@ -8019,6 +8077,101 @@ impl Host {
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
             COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// [`Host::copy_send_refs`]'s copies for submission `number` on the
+    /// graphics queue instead ([`copies_on_graphics`]): one list of the
+    /// layer's in the submission's coalesced batch (`prelude`, larpcity#2581),
+    /// ahead of everything of the submission but the texture objects' uploads
+    /// (`Host::object_send`, which reads none of them), its runs ordered by
+    /// barriers as on the copy queue, every destination back to `COMMON` at its
+    /// end: the later lists of the same call read them, and a buffer left
+    /// promoted to `COPY_DEST` inside a call is in an invalid state for them
+    /// (see the compare list's `check_at`). No queue waits for the copy queue
+    /// for them: on an RX 6900 XT the graphics queue stood 1.4 ms a frame
+    /// behind such waits, for copies sent 18 ms ahead of it on average. They
+    /// run behind every earlier graphics submission (the copy queue ran them
+    /// unordered against those); the compute queue's later submissions go
+    /// behind them as behind the layer's other sends ([`Host::sends_signal`]).
+    ///
+    /// False, with nothing sent, where the list has no enhanced barriers (the
+    /// runs need them): the caller sends the copies to the copy queue.
+    fn copy_send_graphics(&self, number: u64, copies: &[CopyRef<'_>], prelude: &mut PreludeSends) -> bool {
+        let _zone = larp_tracy::zone!("copy_send on the graphics queue");
+        let mut runs = copy_runs(copies);
+        if runs.is_empty() {
+            return true;
+        }
+        let Some((lease, list)) = self.small_list() else {
+            fail(format_args!("no host list to send copies up on the graphics queue"));
+        };
+        let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() else {
+            // Closed empty and kept as a sent one is: used again once `number` has finished.
+            // SAFETY: an open list of ours.
+            if let Err(e) = unsafe { list.Close() } {
+                fail(format_args!("a host list could not be closed ({e})"));
+            }
+            keep_small(number, (lease, list), Vec::new());
+            return false;
+        };
+        // Each destination once, in the order first written.
+        let mut seen: FastSet<usize> = FastSet::default();
+        let to_common: Vec<D3D12_RESOURCE_BARRIER> = runs
+            .iter()
+            .flatten()
+            .map(|&i| copies[i].to)
+            .filter(|to| seen.insert(to.as_raw() as usize))
+            .map(|to| transition(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON))
+            .collect();
+        let opt = crate::perf_flags::opt_copy_batch();
+        // Between runs: a byte two runs write is written by the later one last.
+        let between = D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_COPY,
+            SyncAfter: D3D12_BARRIER_SYNC_COPY,
+            AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
+            AccessAfter: D3D12_BARRIER_ACCESS_COPY_DEST,
+        };
+        let group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &between },
+        };
+        let mut local = [0u64; 2 * COPY_CLASSES];
+        crate::cardzones::layer(&list, false, "layer: bytes up on the graphics queue");
+        // SAFETY: the list is open on one of this thread's allocators; the
+        // buffers stay live until submission `number` has finished (the
+        // caller's retirements), and the barriers name live buffers.
+        let sent = unsafe {
+            for (r, run) in runs.iter_mut().enumerate() {
+                if r > 0 {
+                    list7.Barrier(&[group]);
+                }
+                record_copy_run(&list, copies, run, opt, &mut local);
+            }
+            if !to_common.is_empty() {
+                list.ResourceBarrier(&to_common);
+            }
+            crate::cardzones::layer_close(&list);
+            crate::submitzones::host(|| -> windows::core::Result<()> {
+                list.Close()?;
+                prelude.push(list.cast()?);
+                Ok(())
+            })
+        };
+        if let Err(e) = sent {
+            fail(format_args!("copies could not be sent up on the graphics queue ({e})"));
+        }
+        crate::cardzones::layer_prepend(&list, crate::queues::GRAPHICS);
+        keep_small(number, (lease, list), Vec::new());
+        // Marked for the compute queue's lists, as the layer's other sends on the graphics queue are.
+        self.sends_made.store(true, Ordering::Relaxed);
+        for (idx, val) in local.into_iter().enumerate() {
+            if val != 0 {
+                COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
+            }
+        }
+        COPY_COUNTS[COPY_GRAPHICS_COUNT].fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
@@ -10842,10 +10995,12 @@ impl Host {
         // PCIe transfers run concurrently with `texture_send`, `sparse`,
         // `card_before`, and `Touch::of`. Any GRAPHICS-queue readback uploads
         // are returned and submitted after `texture_send` so mip/texture
-        // uploads keep their original graphics-queue ordering.
+        // uploads keep their original graphics-queue ordering. With the
+        // submission's batch coalesced on the graphics queue, the copies join
+        // it instead (`LARP_COPIES_ON_GRAPHICS`, [`Host::copy_send_graphics`]).
         let readback_owned = if crate::perf_flags::opt_copy_batch() {
             crate::submitzones::to(crate::submitzones::Place::SmallSend);
-            self.small_and_heap_send(this_submission)
+            self.small_and_heap_send(this_submission, prelude_sends.as_mut())
         } else {
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
             self.pieces_send(this_submission);
