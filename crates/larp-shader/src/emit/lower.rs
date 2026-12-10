@@ -9774,8 +9774,8 @@ impl<'a> Lower<'a> {
         let (in_heap, slot, offset) = self.in_heap(entry);
         // (The host keeps a table's constants below `CONSTANTS_REACH`, so
         // a bound there changes nothing.)
-        let at = if self.s.threads.is_some() {
-            // Compute programs: `min(word's low 28 bits or 0,
+        let at = if self.s.threads.is_some() && host_waves_of_64() {
+            // Compute programs (on waves of 64): `min(word's low 28 bits or 0,
             // CONSTANTS_REACH / 16) << 4`, the byte bounded where it is made
             // (`Shader::bounded`) and a visible multiple of 16, so
             // dxil-spirv reads each row with one 16-byte load. Bounded after
@@ -10334,10 +10334,12 @@ impl<'a> Lower<'a> {
             Some(root @ (RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) => root,
             _ => return Err("a descriptor outside the heaps"),
         };
-        // A table's descriptor at a fixed entry: its list word at the list's
-        // byte, made once ([`Self::list_base`]), plus 4 per entry.
+        // A table's descriptor at a fixed entry, on waves of 64: its list
+        // word at the list's byte, made once ([`Self::list_base`]), plus 4
+        // per entry.
         if root == RootType::Table
             && !sampler
+            && host_waves_of_64()
             && a.dynamic.is_none()
             && let Some(total) = a.offset.checked_add(4 * u32::from(first))
             && total & 31 == 0
