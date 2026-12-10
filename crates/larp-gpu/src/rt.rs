@@ -2509,7 +2509,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
-            job.flags &= !0x20;
+            job.flags = effective_build_flags(job.top, job.flags & !PERFORM_UPDATE);
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2887,7 +2887,9 @@ fn header(at: u64) -> Result<Header, Refusal> {
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
-    Ok(Header { top: kind == 0, flags: flags & 0x3F, count, descs })
+    let top = kind == 0;
+    let flags = effective_build_flags(top, flags);
+    Ok(Header { top, flags, count, descs })
 }
 
 /// A geometry description as the host builds it, from its 56 bytes alone ([`describe`]), and
@@ -4031,8 +4033,38 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     passes
 }
 
-/// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
+/// D3D12's (and the title's build descriptions') build flags.
+const ALLOW_UPDATE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
+const PREFER_FAST_TRACE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+const PREFER_FAST_BUILD: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+const PERFORM_UPDATE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 as u32;
+
+/// The title's build flags as the host builds with them (larpcity#5498):
+/// bottom-level structures that are never updated (static and rehydrated
+/// world geometry) get `PREFER_FAST_TRACE` (and lose `PREFER_FAST_BUILD`,
+/// which D3D12 forbids with it), so rays cross them faster; the same
+/// geometry is hit. Top-level structures (rebuilt every frame) and
+/// bottom-level ones built or built again for updates keep the title's
+/// flags. `LARP_RT_FAST_TRACE=0` ([`crate::perf_flags::rt_fast_trace`]):
+/// the title's flags everywhere, as before.
+///
+/// Applied in [`header`] (which the prebuild sizes, the builds and the
+/// rehydrates share) and again in [`rehydrated`] once `PERFORM_UPDATE` is
+/// cleared, so the sizes asked before and the builds always agree.
+fn effective_build_flags(top: bool, flags: u32) -> u32 {
+    build_flags_for(top, flags, crate::perf_flags::rt_fast_trace())
+}
+
+/// [`effective_build_flags`] with the switch given.
+fn build_flags_for(top: bool, flags: u32, fast_trace: bool) -> u32 {
+    let mut f = flags & 0x3F;
+    if fast_trace && !top && f & (ALLOW_UPDATE | PERFORM_UPDATE) == 0 {
+        f = (f & !PREFER_FAST_BUILD) | PREFER_FAST_TRACE;
+        debug_assert!(f & (PREFER_FAST_TRACE | PREFER_FAST_BUILD) == PREFER_FAST_TRACE);
+    }
+    f
+}
 
 /// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
@@ -5997,5 +6029,55 @@ mod live_parts_tests {
             cached_dt.as_secs_f64() * 1e6,
             cached_dt.as_secs_f64() * 1e9 / DISPATCHES as f64,
         );
+    }
+}
+
+/// From larpcity#5498, with the switch ([`super::build_flags_for`]'s
+/// `fast_trace`) given rather than read from the environment.
+#[cfg(test)]
+mod fast_trace_tests {
+    use super::{ALLOW_COMPACTION, ALLOW_UPDATE, PERFORM_UPDATE, PREFER_FAST_BUILD, PREFER_FAST_TRACE, build_flags_for};
+
+    #[test]
+    fn prefer_fast_trace_applies_only_to_static_blases_and_never_combines_fast_build() {
+        let f = |top, flags| build_flags_for(top, flags, true);
+        // Static / rehydrated BLASes get PREFER_FAST_TRACE and clear PREFER_FAST_BUILD.
+        assert_eq!(f(false, 0), PREFER_FAST_TRACE);
+        assert_eq!(f(false, PREFER_FAST_BUILD), PREFER_FAST_TRACE);
+        assert_eq!(f(false, ALLOW_COMPACTION | PREFER_FAST_BUILD), ALLOW_COMPACTION | PREFER_FAST_TRACE);
+        // Never combine PREFER_FAST_TRACE | PREFER_FAST_BUILD, and drop title bits above 0x3F.
+        for raw in 0u32..=0x3F {
+            let out = f(false, raw | 0xFF00);
+            assert_eq!(out & !0x3F, 0);
+            if raw & (ALLOW_UPDATE | PERFORM_UPDATE) == 0 {
+                assert_eq!(
+                    out & (PREFER_FAST_TRACE | PREFER_FAST_BUILD),
+                    PREFER_FAST_TRACE,
+                    "raw={raw:#x} produced illegal flag combo {out:#x}"
+                );
+            } else {
+                assert_eq!(out, raw);
+            }
+        }
+        // Dynamic / updatable BLASes (`ALLOW_UPDATE` or `PERFORM_UPDATE`) stay untouched.
+        assert_eq!(f(false, ALLOW_UPDATE | PREFER_FAST_BUILD), ALLOW_UPDATE | PREFER_FAST_BUILD);
+        assert_eq!(
+            f(false, ALLOW_UPDATE | PERFORM_UPDATE | PREFER_FAST_BUILD),
+            ALLOW_UPDATE | PERFORM_UPDATE | PREFER_FAST_BUILD
+        );
+        // TLASes (rebuilt every frame) stay untouched (still masked to 0x3F).
+        assert_eq!(f(true, PREFER_FAST_BUILD), PREFER_FAST_BUILD);
+        assert_eq!(f(true, 0), 0);
+        assert_eq!(f(true, 0xFF00 | PREFER_FAST_BUILD), PREFER_FAST_BUILD);
+    }
+
+    /// `LARP_RT_FAST_TRACE=0`: the title's flags, masked to 0x3F, as before.
+    #[test]
+    fn switched_off_keeps_the_titles_flags() {
+        for raw in 0u32..=0x3F {
+            for top in [false, true] {
+                assert_eq!(build_flags_for(top, raw | 0xFF00, false), raw);
+            }
+        }
     }
 }

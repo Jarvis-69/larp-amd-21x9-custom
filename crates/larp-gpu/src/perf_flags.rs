@@ -140,6 +140,20 @@ pub(crate) fn scoped_twin_barriers() -> bool {
     )
 }
 
+/// Bottom-level ray tracing structures that are never updated (static and
+/// rehydrated world geometry) are built with PREFER_FAST_TRACE in place of
+/// the title's flags (larpcity#5498): rays cross them faster, the same
+/// geometry is hit. `LARP_RT_FAST_TRACE=0`: the title's flags, as before.
+#[inline]
+pub(crate) fn rt_fast_trace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_FAST_TRACE",
+        "static bottom-level ray tracing structures built for fast tracing (larpcity#5498)",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
