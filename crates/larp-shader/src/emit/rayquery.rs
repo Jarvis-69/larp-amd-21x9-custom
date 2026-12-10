@@ -121,7 +121,10 @@ impl<'a> Lower<'a> {
         let (trace, walk, done, join) =
             (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
         self.s.m.terminate(c, Term::CondBr(valid, trace, join));
-        let flags = self.s.m.i32(site.flags);
+        // All host BLAS geometry is triangles-only (`rt.rs`), so setting
+        // `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` (`0x200`) lets the GPU skip
+        // procedural AABB checks on every translated inline ray query.
+        let flags = self.s.m.i32(site.flags | 0x200);
         let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
         let mask = self.s.m.i32(site.mask);
         let mut args = vec![rq, handle, flags, mask];
@@ -227,7 +230,7 @@ impl<'a> Lower<'a> {
         let Ray { handle, tmax, origin, direction, tmin, ray } = self.site_ray(inst, s, site)?;
         let (i32t, void) = (self.s.t.i32, self.s.t.void);
         let c = self.cur;
-        let flags = self.s.m.i32(site.flags);
+        let flags = self.s.m.i32(site.flags | 0x200);
         let rq = self.s.op(c, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
         let valid = self.ray_valid(tmin, tmax, origin, direction);
         let traced = match guard {

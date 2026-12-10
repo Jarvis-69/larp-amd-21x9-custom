@@ -97,5 +97,84 @@ pub(crate) fn geometry_whole() -> bool {
     env_bool(&ON, "LARP_GEOMETRY_WHOLE", "streamed geometry's pieces committed whole, not mapped tile by tile")
 }
 
-/// The card memory, in bytes, from which [`geometry_whole`] is worth it: 16 GiB.
-pub(crate) const GEOMETRY_WHOLE_VRAM: u64 = 16 << 30;
+/// The card memory, in bytes, from which [`geometry_whole`] is worth it:
+/// 14 GiB (larpcity#5499). A 16 GB card reports a few dozen MiB less than
+/// 16 GiB (an RX 6900 XT 16,337 MiB), which `16 << 30` left on mapped
+/// tiles; 8 to 12 GB cards stay there.
+pub(crate) const GEOMETRY_WHOLE_VRAM: u64 = 14 << 30;
+
+/// Whether a card of `dedicated` bytes of its own memory has the room for
+/// [`geometry_whole`].
+#[inline]
+pub(crate) fn geometry_whole_fits(dedicated: u64) -> bool {
+    dedicated >= GEOMETRY_WHOLE_VRAM
+}
+
+/// Textures the title reads with shaders keep its SHADER_RESOURCE layout on
+/// the host, so the card keeps them compressed (DCC, HTILE); the layer's
+/// few copies of such a texture bracket it to COPY_SOURCE and back
+/// (larpcity#5502). `LARP_KEEP_SHADER_RESOURCE=0`: GENERIC_READ with
+/// COPY_SOURCE access, as before.
+#[inline]
+pub(crate) fn keep_shader_resource() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_KEEP_SHADER_RESOURCE",
+        "textures shaders read keep their layout and compression (larpcity#5502)",
+    )
+}
+
+/// The twins of depth textures the title also writes as unordered access
+/// are made with enhanced barriers, and the title's barriers on them become
+/// barriers on the twins alone instead of global ones (larpcity#5501).
+/// `LARP_SCOPED_TWIN_BARRIERS=0`: legacy twins and global barriers, as
+/// before.
+#[inline]
+pub(crate) fn scoped_twin_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_SCOPED_TWIN_BARRIERS",
+        "depth twins ordered by their own barriers, not global ones (larpcity#5501)",
+    )
+}
+
+/// Bottom-level ray tracing structures that are never updated (static and
+/// rehydrated world geometry) are built with PREFER_FAST_TRACE in place of
+/// the title's flags (larpcity#5498): rays cross them faster, the same
+/// geometry is hit. `LARP_RT_FAST_TRACE=0`: the title's flags, as before.
+#[inline]
+pub(crate) fn rt_fast_trace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_FAST_TRACE",
+        "static bottom-level ray tracing structures built for fast tracing (larpcity#5498)",
+    )
+}
+
+/// The title's distant-window emissive cull (`a1f6cdf8874960a9`) is followed
+/// by a global barrier, so the window list and draw arguments it writes are
+/// visible to later work on its queue (larpcity#5243, against the windows of
+/// closed interiors flickering at night, larpcity#3622).
+/// `LARP_WINDOW_CULL_ORDER=0`: no barrier, as before.
+#[inline]
+pub(crate) fn window_cull_order() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_WINDOW_CULL_ORDER",
+        "the distant-window emissive cull's writes ordered before later work (larpcity#5243)",
+    )
+}
+
+#[inline]
+pub(crate) fn opt_skip_untouched_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_OPT_SKIP_UNTOUCHED_LISTS",
+        "skip submitting untouched title command lists",
+    )
+}

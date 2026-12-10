@@ -72,6 +72,10 @@ struct Tally {
     ms_pipelines: usize,
     /// Programs whose code was replaced by our own (`shader_replace`).
     replaced: usize,
+    /// Programs emitted that read table constant views through root SRVs of their own
+    /// (`emit::HostShader::direct_constants`, larpcity#3458), and those views.
+    direct: usize,
+    direct_views: usize,
     /// Pixel programs emitted whose killed lanes go on with their quad, their kills (a quad
     /// without a live lane leaves there; every lane goes on), and those translated with
     /// killed lanes leaving at the kill, as before (`structure::without_live_quads`).
@@ -144,6 +148,8 @@ impl Tally {
         self.ms_validated += other.ms_validated;
         self.ms_pipelines += other.ms_pipelines;
         self.replaced += other.replaced;
+        self.direct += other.direct;
+        self.direct_views += other.direct_views;
         self.live_quads += other.live_quads;
         self.live_quad_kills[0] += other.live_quad_kills[0];
         self.live_quad_kills[1] += other.live_quad_kills[1];
@@ -304,6 +310,13 @@ pub fn run(
     println!(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
+    );
+    println!(
+        "direct       {} programs read {} table constant views through root SRVs of their own \
+         (LARP_DIRECT_CONSTANTS {})",
+        t.direct,
+        t.direct_views,
+        if emit::direct_constants() { "on" } else { "off" }
     );
     let mut lines = t.lines;
     lines.sort();
@@ -491,6 +504,10 @@ fn translate_program(
                                     label()
                                 ));
                             }
+                        }
+                        if !shader.direct_constants.is_empty() {
+                            t.direct += 1;
+                            t.direct_views += shader.direct_constants.len();
                         }
                         let [made, left] = shader.lds_meetings;
                         if made + left > 0 {

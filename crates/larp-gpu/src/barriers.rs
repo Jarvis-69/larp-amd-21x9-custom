@@ -32,7 +32,7 @@
 //! no legacy `ResourceBarrier` (the specification allows the two on one
 //! texture only through the common state): a legacy transition of the
 //! title's is recorded as the texture barrier it stands for
-//! ([`title_transition`]), its other legacy barriers of a texture name no
+//! ([`title_transitions`]), its other legacy barriers of a texture name no
 //! resource (`crate::list` `host_barrier`). The layer's own textures (a
 //! depth texture's twins, an object at a loaded handle,
 //! `crate::resource::HostTexture::rest`) keep legacy states, and an entry
@@ -41,12 +41,12 @@
 //! An entry is translated by itself, so the layout before one entry is the
 //! layout after the entry before it without the layer keeping any
 //! ([`side`]):
-//! - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE
-//!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
-//!   title's shaders read is one the layer's copies read too (frame
-//!   generation's copies of the upscaler's inputs, a cast view's copy),
-//!   with no barrier of the layer's. A list cannot bracket such a read: it
-//!   does not know the layout a texture has at its start.
+//! - SHADER_RESOURCE, GENERIC_READ and DIRECT_GENERIC_READ keep the
+//!   title's exact layout, access and sync (preserving GPU DCC/HTILE
+//!   compression on textures in `SHADER_RESOURCE`). The few layer copies
+//!   that read a title texture inside a title list (frame generation's
+//!   copies of upscaler inputs and non-castable alias copies) bracket only
+//!   those textures to `COPY_SOURCE` and back via [`bracket_in_list`].
 //! - Layout 31, the back buffer handed to the display (state 22), becomes
 //!   the common layout with any access: the layer reads the frame from it
 //!   there (`crate::host` `present`).
@@ -56,9 +56,12 @@
 //!   common layout holds the reads and writes of the copies between the
 //!   two, which stand at these entries: behind one that enters the layout
 //!   the depth texture is copied to the twin, ahead of one that leaves it
-//!   the twin to the depth texture ([`Read::twins`]). The entry's sync
-//!   and access are also passed as a global barrier, which orders the
-//!   twin's writes and reads: the texture barrier does not name the twin.
+//!   the twin to the depth texture ([`Read::twins`]). When `ID3D12Device10`
+//!   is available, the twin is created via `CreateCommittedResource3` in
+//!   `LAYOUT_UNORDERED_ACCESS` and ordered with scoped Enhanced Texture
+//!   barriers on the twin resource(s) directly ([`Read::take_twin`]); on
+//!   devices without `ID3D12Device10`, the entry's sync and access fall
+//!   back to a global barrier as before.
 //! - Everything else, the subresource range and the flags, is the title's.
 //!
 //! What the layer records of its own on a title texture outside these: at
@@ -91,11 +94,28 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
+const SYNC_DRAW: u32 = 0x2;
+const SYNC_VERTEX_SHADING: u32 = 0x8;
+const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
+const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
+const SYNC_NON_PIXEL_SHADING: u32 = 0x2000;
+const SYNC_CLEAR_UAV: u32 = 0x8000;
+/// Sync bits compatible with `D3D12_BARRIER_ACCESS_UNORDERED_ACCESS` per
+/// DirectX-Specs `D3D12EnhancedBarriers.md` ("Sync / Access Compatibility").
+const UAV_SYNC_MASK: u32 = SYNC_ALL
+    | SYNC_DRAW
+    | SYNC_VERTEX_SHADING
+    | SYNC_PIXEL_SHADING
+    | SYNC_COMPUTE_SHADING
+    | SYNC_RAYTRACING
+    | SYNC_ALL_SHADING
+    | SYNC_NON_PIXEL_SHADING
+    | SYNC_CLEAR_UAV;
 // D3D12_BARRIER_ACCESS bits.
 pub(crate) const ACCESS_COMMON: u32 = 0;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
@@ -114,7 +134,7 @@ const LAYOUT_RENDER_TARGET: u32 = 2;
 pub(crate) const LAYOUT_UNORDERED_ACCESS: u32 = 3;
 const LAYOUT_DEPTH_STENCIL_WRITE: u32 = 4;
 const LAYOUT_DEPTH_STENCIL_READ: u32 = 5;
-const LAYOUT_SHADER_RESOURCE: u32 = 6;
+pub(crate) const LAYOUT_SHADER_RESOURCE: u32 = 6;
 pub(crate) const LAYOUT_COPY_SOURCE: u32 = 7;
 pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
 const LAYOUT_RESOLVE_SOURCE: u32 = 9;
@@ -217,6 +237,25 @@ fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
+/// Whether `layout` is a read-only (or common) host layout, used when checking
+/// if a texture's last submitted layout already reflects a read state.
+pub(crate) fn is_read_layout(layout: u32) -> bool {
+    matches!(
+        layout,
+        LAYOUT_COMMON
+            | LAYOUT_GENERIC_READ
+            | LAYOUT_DEPTH_STENCIL_READ
+            | LAYOUT_SHADER_RESOURCE
+            | LAYOUT_COPY_SOURCE
+            | LAYOUT_RESOLVE_SOURCE
+            | LAYOUT_SHADING_RATE_SOURCE
+            | 18
+            | LAYOUT_DIRECT_GENERIC_READ
+            | 21
+            | 22
+    )
+}
+
 /// One side of a title texture entry on the host: the layout, access and
 /// sync of the title's `(layout, access, sync)` (the module's notes say why
 /// each). `depth_unordered`: the texture is a depth texture the title also
@@ -234,7 +273,11 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
                 (LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync))
             }
         }
-        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ => {
+        // As before larpcity#5502 (`LARP_KEEP_SHADER_RESOURCE=0`): a read
+        // layout that holds the layer's copies too, with no compression kept.
+        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ
+            if !crate::perf_flags::keep_shader_resource() =>
+        {
             let layout = if layout == LAYOUT_SHADER_RESOURCE { LAYOUT_GENERIC_READ } else { layout };
             if access != ACCESS_NO_ACCESS && access & ACCESS_SHADER_RESOURCE != 0 {
                 (layout, access | ACCESS_COPY_SOURCE, with_copy(sync))
@@ -364,6 +407,35 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
     (there, back)
 }
 
+/// The texture barriers that bracket an in-list layer read/copy on `texture`
+/// inside a title command list `list` (e.g. `dlssfg::dispatched` copying
+/// upscaler inputs or `texture::alias` copying a non-castable source).
+/// Uses `list`'s own barriers first, then submitted read layouts, falling back
+/// to `fallback_layout` when an unsubmitted concurrent list transitioned it.
+pub(crate) fn bracket_in_list(
+    list: &HostList,
+    texture: &crate::resource::HostTexture,
+    fallback_layout: u32,
+    access: u32,
+) -> (Vec<Texture>, Vec<Texture>) {
+    if texture.rest().is_some() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut there = Vec::new();
+    let mut back = Vec::new();
+    for (sub, layout) in list.layouts_for_read_copy(texture, fallback_layout) {
+        if holds(layout, access) {
+            continue;
+        }
+        let [to, from] = around(&texture.texture, sub, layout, access);
+        there.push(to);
+        back.push(from);
+    }
+    #[cfg(feature = "diagnostics")]
+    stats::add(stats::BRACKETS, there.len() as u64);
+    (there, back)
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.
@@ -375,8 +447,16 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
-    let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
+    // (UNDEFINED holds no access, and is left and entered with no sync.
+    // SHADER_RESOURCE / DIRECT_QUEUE_SHADER_RESOURCE only allow shader reads,
+    // so narrow both sync and access. UNORDERED_ACCESS only allows unordered
+    // access — never ACCESS_COMMON.)
+    let (sync, held) = match layout {
+        LAYOUT_UNDEFINED => (SYNC_NONE, ACCESS_NO_ACCESS),
+        LAYOUT_SHADER_RESOURCE | 21 => (SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE),
+        LAYOUT_UNORDERED_ACCESS => (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        _ => (SYNC_ALL, ACCESS_COMMON),
+    };
     [
         Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
@@ -388,19 +468,15 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
 /// subresource of title texture `texture` where a command of the title's
 /// in the list just used it with legacy state `last`
 /// (`crate::host::HostList::last_use`), by the layout that use needs: a
-/// target's, an unordered access view's, a written depth plane's. None
-/// where the layout holds the copy's read: any use that reads the texture
-/// through a shader's view ([`side`]), and unordered access to a depth
-/// texture, which is its twin's. (Not told apart: a depth view that
-/// writes the stencil plane alone, which has the depth plane in a read
-/// layout; a depth view that writes no plane and is not sampled, whose
-/// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
+/// target's, an unordered access view's, a written depth plane's, or a
+/// shader resource.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Option<[Texture; 2]> {
     let layout = match last {
         0x4 => LAYOUT_RENDER_TARGET,
         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
+        0x40 | 0x80 | 0xc0 => LAYOUT_SHADER_RESOURCE,
         _ => return None,
     };
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
@@ -415,6 +491,54 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
     match list.cast::<ID3D12GraphicsCommandList7>() {
         Ok(list7) => record(&list7, &[], barriers),
         Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
+    }
+}
+
+/// Records a scoped Enhanced Texture UAV barrier on an enhanced-barrier twin
+/// texture (`LAYOUT_UNORDERED_ACCESS -> LAYOUT_UNORDERED_ACCESS`).
+pub(crate) fn record_twin_uav(list: &HostList, texture: &ID3D12Resource) {
+    let barrier = Texture {
+        sync: [SYNC_ALL, SYNC_ALL],
+        access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS],
+        resource: texture.as_raw(),
+        sub: WHOLE,
+        flags: 0,
+    };
+    list.noted_barrier();
+    record(&list.list7, &[], &[barrier]);
+}
+
+/// Maps one side `(sync, access)` of a title depth+UAV barrier to a legal
+/// `(sync, access)` pair for the depth texture's colour/plane twin resting in
+/// `LAYOUT_UNORDERED_ACCESS`.
+///
+/// Per D3D12 Enhanced Barriers rules:
+/// - `LAYOUT_UNORDERED_ACCESS` allows `ACCESS_UNORDERED_ACCESS` (never
+///   `ACCESS_COMMON` or depth/copy accesses), and `ACCESS_NO_ACCESS` cannot be
+///   paired with a non-`NONE` sync scope on a same-layout texture barrier.
+/// - Pure UAV-compatible sync scopes (subsets of [`UAV_SYNC_MASK`] without
+///   `SYNC_ALL`) preserve their tight stage scope (`(sync, ACCESS_UNORDERED_ACCESS)`).
+/// - Non-UAV or mixed sync scopes (e.g. `SYNC_DEPTH_STENCIL`, `SYNC_COPY`,
+///   `SYNC_ALL`) widen to `(SYNC_ALL, ACCESS_UNORDERED_ACCESS)`, keeping the
+///   barrier strictly scoped to the twin texture with no global pipeline flush.
+fn twin_side(sync: u32, _access: u32) -> (u32, u32) {
+    if sync != SYNC_NONE && (sync & SYNC_ALL) == 0 && (sync & !UAV_SYNC_MASK) == 0 {
+        (sync, ACCESS_UNORDERED_ACCESS)
+    } else {
+        (SYNC_ALL, ACCESS_UNORDERED_ACCESS)
+    }
+}
+
+/// Merges two already-sanitized [`twin_side`] sync scopes when a single title
+/// `Barrier()` call transitions multiple subresources of the same depth
+/// texture: `SYNC_ALL` absorbs any other bit (D3D12 forbids combining
+/// `SYNC_ALL` with narrower sync bits), while two UAV-compatible masks OR.
+fn merge_twin_sync(a: u32, b: u32) -> u32 {
+    if (a | b) & SYNC_ALL != 0 {
+        SYNC_ALL
+    } else {
+        a | b
     }
 }
 
@@ -496,6 +620,18 @@ impl Global {
     fn known(&self) -> bool {
         let access = |a: u32| a == ACCESS_NO_ACCESS || a & !ACCESS_IMAGE == 0;
         self.sync.iter().all(|&s| s & !SYNC_IMAGE == 0) && self.access.iter().all(|&a| access(a))
+    }
+
+    /// Whether `self` enforces every synchronization and cache-visibility edge
+    /// that `other` enforces when both appear in the same `Barrier` call (after
+    /// [`Read::host_access`] has normalized access pairs).
+    fn subsumes(self, other: Global) -> bool {
+        let sync_covers = |a: u32, b: u32| (a & SYNC_ALL != 0) || (b & !a) == 0;
+        let access_covers = |a: u32, b: u32| a == ACCESS_COMMON || (b != ACCESS_COMMON && (b & !a) == 0);
+        sync_covers(self.sync[0], other.sync[0])
+            && sync_covers(self.sync[1], other.sync[1])
+            && access_covers(self.access[0], other.access[0])
+            && access_covers(self.access[1], other.access[1])
     }
 
     #[cfg(feature = "diagnostics")]
@@ -627,6 +763,13 @@ pub(crate) struct Read {
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// Scoped Enhanced Texture barriers for `depth_and_unordered` twins, kept
+    /// separate from `textures` while `textures` is zipped 1-to-1 with `says`,
+    /// then appended for `record`.
+    twin_barriers: Vec<Texture>,
+    /// Strong references keeping twin resources in `twin_barriers` alive until
+    /// `HostList::holds_twin` takes ownership for the list.
+    twin_holds: Vec<std::sync::Arc<crate::resource::Twin>>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -654,6 +797,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.copies.clear();
     read.says.clear();
     read.twins.clear();
+    read.twin_barriers.clear();
+    read.twin_holds.clear();
     read.refused = 0;
     #[cfg(feature = "diagnostics")]
     {
@@ -827,6 +972,41 @@ impl Read {
         self.kept = out;
     }
 
+    /// Removes duplicate and strictly subsumed global barriers within a single
+    /// `Barrier` call in place.
+    ///
+    /// Title `GROUP_BUFFER` batches commonly carry many per-buffer barriers with
+    /// identical `(sync, access)` masks, all of which map to global barriers on
+    /// the host. Coalescing them after [`Self::widen`] and [`Self::host_access`]
+    /// sends only the minimal incomparable set to `ID3D12GraphicsCommandList7::Barrier`.
+    fn coalesce_globals(&mut self) {
+        if self.kept.len() <= 1 {
+            return;
+        }
+        if self.kept.contains(&FULL) {
+            self.kept.clear();
+            self.kept.push(FULL);
+            return;
+        }
+        let mut write = 0usize;
+        for read in 0..self.kept.len() {
+            let g = self.kept[read];
+            if self.kept[..write].iter().any(|prev| prev.subsumes(g)) {
+                continue;
+            }
+            let mut keep = 0usize;
+            for i in 0..write {
+                if !g.subsumes(self.kept[i]) {
+                    self.kept[keep] = self.kept[i];
+                    keep += 1;
+                }
+            }
+            self.kept[keep] = g;
+            write = keep + 1;
+        }
+        self.kept.truncate(write);
+    }
+
     /// One texture entry of a group, as a barrier on the texture's host
     /// texture (made now if it is not: the module's notes), with what it
     /// says to the list and to the texture's twin.
@@ -852,12 +1032,23 @@ impl Read {
             }
         };
         if let Some(twin) = twin {
-            // The shaders' unordered access is the twin's, a texture the
-            // entry does not name: its sync and access also as a global
-            // barrier, which orders the twin's writes and reads as the
-            // entry orders the depth texture's.
-            self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
+            // The twin is only read/written in UNORDERED_ACCESS (and its
+            // entry/exit copies); skip ordering it for non-UAV depth
+            // transitions (e.g. DEPTH_STENCIL_WRITE <-> SHADER_RESOURCE)
+            // that otherwise widen to ACCESS_COMMON full-GPU cache flushes.
+            // Elsewhere the shaders' unordered access is the twin's, a
+            // texture the entry does not name: scoped Enhanced Texture
+            // barriers on the twin resource(s) when the twin was created with
+            // Enhanced Barriers (`twin.enhanced`, larpcity#5501), else the
+            // entry's sync and access as a global barrier.
+            if from == LAYOUT_UNORDERED_ACCESS || to == LAYOUT_UNORDERED_ACCESS {
+                if twin.enhanced {
+                    self.take_twin(&twin, r.sync, r.access);
+                } else {
+                    self.take(Global { sync: r.sync, access: r.access });
+                }
+            }
             if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
@@ -878,6 +1069,57 @@ impl Read {
     fn keep(&mut self, g: Global) {
         self.orders_indirect |= g.orders_indirect();
         self.kept.push(g);
+    }
+
+    /// Inserts or merges a scoped Enhanced Texture barrier for one twin
+    /// resource (`sub: WHOLE`) so a single `Barrier()` call never names the
+    /// same twin resource twice (`BARRIER_DUPLICATE_SUBRESOURCE`).
+    fn push_twin_barrier(&mut self, resource: *mut core::ffi::c_void, sync: [u32; 2], access: [u32; 2]) {
+        if let Some(existing) = self.twin_barriers.iter_mut().find(|b| b.resource == resource) {
+            existing.sync = [
+                merge_twin_sync(existing.sync[0], sync[0]),
+                merge_twin_sync(existing.sync[1], sync[1]),
+            ];
+            existing.access = [existing.access[0] | access[0], existing.access[1] | access[1]];
+            return;
+        }
+        self.twin_barriers.push(Texture {
+            sync,
+            access,
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS],
+            resource,
+            sub: WHOLE,
+            flags: 0,
+        });
+    }
+
+    /// Scoped Enhanced Texture barrier on `twin.colour` (and `twin.plane` if
+    /// present) replacing the legacy global barrier for `depth_and_unordered`.
+    fn take_twin(&mut self, twin: &std::sync::Arc<crate::resource::Twin>, sync: [u32; 2], access: [u32; 2]) {
+        let g = Global { sync, access };
+        if !g.known() {
+            #[cfg(feature = "diagnostics")]
+            stats::add(stats::UNKNOWN_VALUES, 1);
+            self.keep(FULL);
+            return;
+        }
+        if sync[0] == SYNC_NONE {
+            self.dropped[0] += 1;
+            return;
+        }
+        if sync[1] == SYNC_NONE {
+            self.dropped[1] += 1;
+            return;
+        }
+        let (s0, a0) = twin_side(sync[0], access[0]);
+        let (s1, a1) = twin_side(sync[1], access[1]);
+        if !self.twin_holds.iter().any(|held| std::sync::Arc::ptr_eq(held, twin)) {
+            self.twin_holds.push(twin.clone());
+        }
+        self.push_twin_barrier(twin.colour.texture.as_raw(), [s0, s1], [a0, a1]);
+        if let Some(plane) = &twin.plane {
+            self.push_twin_barrier(plane.texture.as_raw(), [s0, s1], [a0, a1]);
+        }
     }
 
     /// One entry of a group: kept, dropped, or made [`FULL`].
@@ -990,10 +1232,13 @@ pub(crate) enum Wait {
     /// After the clamp's dispatch, before the executions read its scratch
     /// (`crate::indirect`).
     ClampAfter,
+    /// The window visibility list and draw arguments must be visible to later work on this queue.
+    WindowVisibility,
     /// Before a copy on the card (`crate::list` `copy_owned`, the texture
     /// and buffer copies of memory the GPU owns).
     CopyBefore,
     /// Between the two copies through a list buffer of `copy_owned`.
+    #[allow(dead_code)]
     CopyBetween,
     /// After a copy on the card.
     CopyAfter,
@@ -1003,6 +1248,10 @@ pub(crate) enum Wait {
 }
 
 impl Wait {
+    pub(crate) fn after_compute(hash: &str) -> Option<Self> {
+        (hash == "a1f6cdf8874960a9").then_some(Self::WindowVisibility)
+    }
+
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
     /// - After the clamp: its compute writes before; the fetch after.
@@ -1022,6 +1271,10 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
             },
+            Wait::WindowVisibility => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON],
+            },
             Wait::CopyBefore => Global { sync: [SYNC_ALL_SHADING, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
             Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_DEST, ACCESS_COMMON] },
@@ -1034,6 +1287,7 @@ impl Wait {
     fn name(self) -> &'static str {
         match self {
             Wait::ClampAfter => "after a clamp",
+            Wait::WindowVisibility => "after the window visibility dispatch",
             Wait::CopyBefore => "before a copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
             Wait::CopyAfter => "after a copy on the card",
@@ -1045,6 +1299,7 @@ impl Wait {
     fn site(self) -> usize {
         match self {
             Wait::ClampAfter => stats::SITE_CLAMP_AFTER,
+            Wait::WindowVisibility => stats::SITE_WINDOW_VISIBILITY,
             Wait::CopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter => stats::SITE_COPY_AFTER,
@@ -1053,9 +1308,82 @@ impl Wait {
     }
 }
 
+/// Records a targeted `D3D12_BARRIER_TYPE_BUFFER` barrier for `wait` scoped
+/// strictly to `buffers` (deduplicated by raw COM pointer) instead of a full
+/// global barrier, so unrelated GPU render/RT work is not stalled.
+pub(crate) fn wait_buffers(
+    list: &HostList,
+    wait: Wait,
+    buffers: &[&windows::Win32::Graphics::Direct3D12::ID3D12Resource],
+) {
+    if buffers.is_empty() {
+        return;
+    }
+    let g = wait.global();
+    #[cfg(feature = "diagnostics")]
+    {
+        let line = || format!("wait (ours, {}): {} buffer barriers {}", wait.name(), buffers.len(), g.text());
+        list.note_op(line);
+        recorded(list, wait.site());
+        crate::passes::by(wait.site());
+    }
+    #[repr(C)]
+    struct BufferBarrier {
+        sync: [u32; 2],
+        access: [u32; 2],
+        resource: *mut std::ffi::c_void,
+        offset: u64,
+        size: u64,
+    }
+    const _: () = assert!(
+        std::mem::size_of::<BufferBarrier>()
+            == std::mem::size_of::<windows::Win32::Graphics::Direct3D12::D3D12_BUFFER_BARRIER>()
+    );
+    let mut entries = [const {
+        BufferBarrier {
+            sync: [0; 2],
+            access: [0; 2],
+            resource: std::ptr::null_mut(),
+            offset: 0,
+            size: u64::MAX,
+        }
+    }; 4];
+    let mut count = 0usize;
+    for res in buffers {
+        let raw = res.as_raw();
+        if entries[..count].iter().any(|e| e.resource == raw) {
+            continue;
+        }
+        if count < entries.len() {
+            entries[count] = BufferBarrier {
+                sync: g.sync,
+                access: g.access,
+                resource: raw,
+                offset: 0,
+                size: u64::MAX,
+            };
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: count as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pBufferBarriers: entries.as_ptr().cast(),
+        },
+    };
+    // SAFETY: an open list; `BufferBarrier` matches `D3D12_BUFFER_BARRIER`
+    // layout (checked at compile time) and `buffers` outlive the call.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
+    list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     {
         let line = || format!("wait (ours, {}): global {}", wait.name(), wait.global().text());
@@ -1119,15 +1447,17 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         // must be sanitized too (Copilot, #787).
         read.coalesce();
         read.host_access();
+        read.coalesce_globals();
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
-            let recorded = if read.kept.is_empty() && read.textures.is_empty() {
+            let total_textures = read.textures.len() + read.twin_barriers.len();
+            let recorded = if read.kept.is_empty() && total_textures == 0 {
                 "nothing recorded".to_owned()
             } else {
                 format!(
                     "one Barrier call of {} global and {} texture barriers ({} twins given their depth textures, {} depth textures their twins)",
                     read.kept.len(),
-                    read.textures.len(),
+                    total_textures,
                     read.twins.iter().filter(|t| t.0).count(),
                     read.twins.iter().filter(|t| !t.0).count(),
                 )
@@ -1139,10 +1469,17 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         for (texture, &(at, says)) in read.textures.iter().zip(&read.says) {
             list.stated(&read.copies[at], texture.sub, texture.layout[1], says);
         }
+        for twin in &read.twin_holds {
+            list.holds_twin(twin);
+        }
+        read.textures.append(&mut read.twin_barriers);
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
+            if !read.kept.is_empty() {
+                list.noted_barrier();
+            }
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
             record(&list.list7, &read.kept, &read.textures);
@@ -1152,37 +1489,93 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         for (_, at, twin, sub) in read.twins.iter().filter(|t| t.0) {
             list.twin_in(&read.copies[*at], twin, *sub);
         }
-        // (The list holds the textures from here: `HostList::stated`.)
+        // (The list holds the textures from here: `HostList::stated` / `holds_twin`.)
         read.textures.clear();
         read.copies.clear();
         read.twins.clear();
+        read.twin_barriers.clear();
+        read.twin_holds.clear();
         read.orders_indirect
     })
 }
 
-/// A legacy transition of the title's (`ResourceBarrier`) of title texture
-/// `resource` from state `before` to `after`, of one subresource or all
-/// (`u32::MAX`): the texture barrier between the layouts the specification
-/// gives the two states, with every access either holds, recorded as a
-/// title entry is ([`title_groups`]). A title texture is driven by
-/// enhanced barriers alone.
-pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u32, before: u32, after: u32) {
-    let record = TextureRecord {
-        sync: [SYNC_ALL, SYNC_ALL],
-        access: [ACCESS_COMMON, ACCESS_COMMON],
-        layout: [state_layout(before), state_layout(after)],
-        resource,
-        sub: [subresource, 0, 0, 0, 0, 0],
-        flags: 0,
-        _pad: 0,
-    };
-    let group = Group { kind: GROUP_TEXTURE, count: 1, records: std::ptr::from_ref(&record).cast() };
-    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+/// A legacy transition of the title's (`ResourceBarrier`): title texture
+/// `resource`, of one subresource or all (`u32::MAX`), from state `before`
+/// to `after` ([`title_transitions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Transition {
+    pub(crate) resource: usize,
+    pub(crate) subresource: u32,
+    pub(crate) before: u32,
+    pub(crate) after: u32,
+}
+
+/// The legacy transitions `transitions` of one title call, in order: each
+/// the texture barrier between the layouts the specification gives the two
+/// states, with every access either holds (sync ALL to ALL), recorded as a
+/// title entry is ([`title_groups`]), in as few `Barrier` calls as
+/// [`transition_runs`] allows. A title texture is driven by enhanced
+/// barriers alone.
+pub(crate) fn title_transitions(list: &HostList, transitions: &[Transition]) {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<(Vec<TextureRecord>, crate::host::FastSet<usize>)> =
+            Default::default();
+    }
+    if transitions.is_empty() {
+        return;
+    }
+    SCRATCH.with_borrow_mut(|(records, seen)| {
+        for run in transition_runs(transitions, seen) {
+            records.clear();
+            records.extend(run.iter().map(|t| TextureRecord {
+                sync: [SYNC_ALL, SYNC_ALL],
+                access: [ACCESS_COMMON, ACCESS_COMMON],
+                layout: [state_layout(t.before), state_layout(t.after)],
+                resource: t.resource,
+                sub: [t.subresource, 0, 0, 0, 0, 0],
+                flags: 0,
+                _pad: 0,
+            }));
+            let group = Group {
+                kind: GROUP_TEXTURE,
+                count: records.len() as u32,
+                records: records.as_ptr().cast(),
+            };
+            title_groups(list, 1, std::ptr::from_ref(&group).cast());
+        }
+    });
+}
+
+/// `transitions` cut, in order, into runs that each name a texture at most
+/// once and hold at most [`MOST_RECORDS`]: the entries of one `Barrier`
+/// call are not ordered among themselves, so a texture named again (A to B,
+/// then B to C) starts a new call, behind the one before. `seen` holds the
+/// textures of the run being cut, so each transition is looked at once.
+fn transition_runs<'a>(
+    transitions: &'a [Transition],
+    seen: &mut crate::host::FastSet<usize>,
+) -> impl Iterator<Item = &'a [Transition]> {
+    let mut rest = transitions;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        seen.clear();
+        let end = rest
+            .iter()
+            .take(MOST_RECORDS as usize)
+            .take_while(|t| seen.insert(t.resource))
+            .count();
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some(run)
+    })
 }
 
 /// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
 /// global barrier ALL / COMMON to ALL / COMMON.
 pub(crate) fn sync_wait(list: &HostList) {
+    list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
     record(&list.list7, &[FULL], &[]);
@@ -1274,8 +1667,9 @@ fn layout_holds(layout: u32) -> u32 {
         3 => 0x8,
         4 => 0x10 | 0x20,
         5 => 0x20,
-        // (GENERIC_READ on the host, [`side`].)
-        6 => SHADER | 0x800,
+        // SHADER_RESOURCE keeps DCC/HTILE intact; layer copies bracket to
+        // COPY_SOURCE explicitly via `bracket` / `bracket_in_list`.
+        6 => SHADER,
         7 => 0x800,
         8 => 0x400,
         9 => 0x2000,
@@ -1473,6 +1867,101 @@ pub(crate) fn sync_seen(list: &HostList, cache: bool, flags: u32, control: u32, 
     });
 }
 
+#[cfg(test)]
+mod coalesce_tests {
+    use super::{
+        ACCESS_COMMON, ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, ACCESS_INDIRECT_ARGUMENT,
+        ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, FULL, Global, Read, SYNC_ALL,
+        SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING, SYNC_COPY, SYNC_EXECUTE_INDIRECT,
+    };
+
+    #[test]
+    fn duplicate_global_barriers_collapse_to_one() {
+        let g = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let mut read = Read { kept: vec![g; 32], ..Default::default() };
+        read.coalesce_globals();
+        assert_eq!(read.kept, vec![g]);
+    }
+
+    #[test]
+    fn full_barrier_subsumes_all_others() {
+        let narrow = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE],
+        };
+        let mut read = Read { kept: vec![narrow, FULL, narrow], ..Default::default() };
+        read.coalesce_globals();
+        assert_eq!(read.kept, vec![FULL]);
+    }
+
+    #[test]
+    fn broader_barrier_subsumes_narrower_in_either_order() {
+        let narrow = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let broad = Global {
+            sync: [SYNC_COMPUTE_SHADING | SYNC_COPY, SYNC_ALL],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+        };
+
+        let mut forward = Read { kept: vec![broad, narrow], ..Default::default() };
+        forward.coalesce_globals();
+        assert_eq!(forward.kept, vec![broad]);
+
+        let mut reverse = Read { kept: vec![narrow, broad], ..Default::default() };
+        reverse.coalesce_globals();
+        assert_eq!(reverse.kept, vec![broad]);
+    }
+
+    #[test]
+    fn incomparable_barriers_are_both_preserved() {
+        let a = Global {
+            sync: [SYNC_COPY, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE],
+        };
+        let b = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE],
+        };
+        let mut read = Read { kept: vec![a, b, a, b], ..Default::default() };
+        read.coalesce_globals();
+        assert_eq!(read.kept, vec![a, b]);
+    }
+
+    #[test]
+    fn specific_access_never_subsumes_access_common_and_widen_coalesces() {
+        let specific = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_EXECUTE_INDIRECT],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
+        };
+        let common = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_EXECUTE_INDIRECT],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+        };
+        assert!(!specific.subsumes(common));
+        assert!(common.subsumes(specific));
+
+        // After widen(), an execute-indirect barrier and an already-widened one match and merge.
+        let raw_indirect = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
+        };
+        let pre_widened = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
+        };
+        let mut read = Read { kept: vec![raw_indirect, pre_widened], ..Default::default() };
+        read.widen();
+        read.host_access();
+        read.coalesce_globals();
+        assert_eq!(read.kept, vec![pre_widened]);
+    }
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) mod stats {
     use std::collections::HashMap;
@@ -1515,7 +2004,8 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    pub(crate) const SITE_WINDOW_VISIBILITY: usize = 34;
+    const COUNTERS: usize = 35;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).
@@ -1683,7 +2173,7 @@ pub(crate) mod stats {
         tracing::debug!(
             "  host barrier calls per frame by site: {:.1} for the title's groups, {:.1} before, {:.1} between and \
              {:.1} after copies on the card, {:.1} before the dump's copies, {:.1} for pipeline syncs, {:.1} after a \
-             clamp; {:.1} of these between \
+             clamp, {:.1} after window visibility; {:.1} of these between \
              two draws of one target set in a host list (an upper bound on the render passes they end); pipeline \
              syncs seen: {:.1} 0x420, {:.1} 0x418",
             c[SITE_TITLE],
@@ -1693,6 +2183,7 @@ pub(crate) mod stats {
             c[SITE_DUMP],
             c[SITE_SYNC],
             c[SITE_CLAMP_AFTER],
+            c[SITE_WINDOW_VISIBILITY],
             c[BETWEEN_DRAWS],
             c[SYNC_420],
             c[SYNC_418],
@@ -1703,6 +2194,14 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_visibility_orders_its_writes_for_later_consumers() {
+        let order = Wait::after_compute("a1f6cdf8874960a9").unwrap().global();
+        assert_eq!(order.sync, [SYNC_COMPUTE_SHADING, SYNC_ALL]);
+        assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON]);
+        assert!(Wait::after_compute("577248728544d74b").is_none());
+    }
 
     #[test]
     fn copy_source_holds_only_compatible_layouts() {
@@ -1718,6 +2217,15 @@ mod tests {
         ] {
             assert!(!holds(layout, ACCESS_COPY_SOURCE), "layout {layout} must be bracketed before COPY_SOURCE");
         }
+
+        assert_eq!(
+            side(LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE, false),
+            (LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE),
+        );
+        assert_eq!(
+            side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
+            (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE),
+        );
     }
 
     #[test]
@@ -1753,5 +2261,406 @@ mod tests {
 
         // Out-of-bounds subresource returns None
         assert_eq!(resolve_subresource_layout(shape, LAYOUT_COMMON, entries, 12), None);
+    }
+
+    fn t(resource: usize) -> Transition {
+        Transition {
+            resource,
+            subresource: u32::MAX,
+            before: 0,
+            after: 0x80,
+        }
+    }
+
+    #[test]
+    fn transition_runs_batch_distinct_textures_into_one_call() {
+        let all = [t(1), t(2), t(3)];
+        let runs: Vec<&[Transition]> = transition_runs(&all, &mut Default::default()).collect();
+        assert_eq!(runs, vec![&all[..]]);
+    }
+
+    #[test]
+    fn transition_runs_cut_where_a_texture_is_named_again() {
+        let all = [t(1), t(2), t(1), t(3), t(2), t(2)];
+        let runs: Vec<&[Transition]> = transition_runs(&all, &mut Default::default()).collect();
+        assert_eq!(runs, vec![&all[..2], &all[2..5], &all[5..]]);
+        assert_eq!(transition_runs(&[], &mut Default::default()).count(), 0);
+    }
+
+    #[test]
+    fn transition_runs_hold_at_most_most_records() {
+        let all: Vec<Transition> = (0..MOST_RECORDS as usize + 5).map(t).collect();
+        let runs: Vec<usize> = transition_runs(&all, &mut Default::default())
+            .map(<[Transition]>::len)
+            .collect();
+        assert_eq!(runs, vec![MOST_RECORDS as usize, 5]);
+    }
+
+    #[test]
+    fn transition_runs_start_each_call_with_no_texture_seen() {
+        let mut seen = Default::default();
+        assert_eq!(transition_runs(&[t(1), t(2)], &mut seen).count(), 1);
+        assert_eq!(transition_runs(&[t(2), t(1)], &mut seen).count(), 1);
+    }
+
+    #[test]
+    fn shader_resource_layout_preserves_dcc_and_holds_gates_copy_brackets() {
+        const SYNC_PIXEL_SHADING: u32 = 0x10;
+        // Preserves LAYOUT_SHADER_RESOURCE with exact ACCESS_SHADER_RESOURCE
+        // and original sync (no blanket GENERIC_READ / COPY_SOURCE / SYNC_COPY).
+        assert_eq!(
+            side(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING, false),
+            (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING),
+        );
+        assert_eq!(
+            side(LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
+            (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
+        );
+        assert_eq!(
+            side(LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
+            (LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
+        );
+        // Depth-unordered twin path still maps UNORDERED_ACCESS -> COMMON + COPY.
+        assert_eq!(
+            side(LAYOUT_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS, SYNC_COMPUTE_SHADING, true),
+            (LAYOUT_COMMON, ACCESS_COMMON, SYNC_COMPUTE_SHADING | SYNC_COPY),
+        );
+        // `holds()` requires bracketing SHADER_RESOURCE -> COPY_SOURCE, and skips
+        // bracketing when already in GENERIC_READ / DIRECT_GENERIC_READ / COMMON / COPY_SOURCE.
+        assert!(!holds(LAYOUT_SHADER_RESOURCE, ACCESS_COPY_SOURCE));
+        assert!(holds(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE));
+        assert!(holds(LAYOUT_GENERIC_READ, ACCESS_COPY_SOURCE));
+        assert!(holds(LAYOUT_DIRECT_GENERIC_READ, ACCESS_COPY_SOURCE));
+        assert!(holds(LAYOUT_COMMON, ACCESS_COPY_SOURCE));
+        assert!(holds(LAYOUT_COPY_SOURCE, ACCESS_COPY_SOURCE));
+
+        // `is_read_layout()` accepts read/common layouts and rejects write layouts.
+        for l in [
+            LAYOUT_COMMON,
+            LAYOUT_GENERIC_READ,
+            LAYOUT_DEPTH_STENCIL_READ,
+            LAYOUT_SHADER_RESOURCE,
+            LAYOUT_COPY_SOURCE,
+            LAYOUT_DIRECT_GENERIC_READ,
+            21,
+            22,
+        ] {
+            assert!(is_read_layout(l), "expected layout {l} to be a read layout");
+        }
+        for l in [
+            LAYOUT_UNDEFINED,
+            LAYOUT_RENDER_TARGET,
+            LAYOUT_UNORDERED_ACCESS,
+            LAYOUT_DEPTH_STENCIL_WRITE,
+            LAYOUT_COPY_DEST,
+            LAYOUT_RESOLVE_DEST,
+            20,
+            23,
+        ] {
+            assert!(!is_read_layout(l), "expected layout {l} not to be a read layout");
+        }
+    }
+
+    #[test]
+    fn warp_accepts_shader_resource_copy_bracket_round_trip() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4,
+        };
+
+        // SAFETY: plain WARP D3D12 device/list setup for barrier validation.
+        let setup = unsafe {
+            (|| -> windows::core::Result<(
+                ID3D12Device10,
+                ID3D12CommandAllocator,
+                ID3D12GraphicsCommandList7,
+            )> {
+                let adapter: IDXGIAdapter =
+                    CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                        .EnumWarpAdapter()?;
+                let mut device: Option<ID3D12Device> = None;
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+                let device = device.expect("device").cast::<ID3D12Device10>()?;
+                let alloc: ID3D12CommandAllocator =
+                    device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                let list: ID3D12GraphicsCommandList7 =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)?;
+                Ok((device, alloc, list))
+            })()
+        };
+        let (device, _alloc, list7) = match setup {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("WARP ID3D12Device10/List7 unavailable ({e}): skipped");
+                return;
+            }
+        };
+
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let tex_desc = D3D12_RESOURCE_DESC1 {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 64,
+            Height: 64,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let mut tex: Option<ID3D12Resource> = None;
+        // SAFETY: valid D3D12 enhanced-barrier texture creation on live WARP device.
+        unsafe {
+            device
+                .CreateCommittedResource3(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &tex_desc,
+                    D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+                    None,
+                    None,
+                    None,
+                    &mut tex,
+                )
+                .expect("create enhanced-barrier shader-resource texture");
+        }
+        let tex = tex.expect("texture");
+
+        // Bracket SHADER_RESOURCE -> COPY_SOURCE -> SHADER_RESOURCE.
+        let [to, back] = around(&tex, WHOLE, LAYOUT_SHADER_RESOURCE, ACCESS_COPY_SOURCE);
+        assert_eq!(to.layout, [LAYOUT_SHADER_RESOURCE, LAYOUT_COPY_SOURCE]);
+        assert_eq!(to.access, [ACCESS_SHADER_RESOURCE, ACCESS_COPY_SOURCE]);
+        assert_eq!(to.sync, [SYNC_ALL_SHADING, SYNC_COPY]);
+        assert_eq!(back.layout, [LAYOUT_COPY_SOURCE, LAYOUT_SHADER_RESOURCE]);
+        assert_eq!(back.access, [ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE]);
+        assert_eq!(back.sync, [SYNC_COPY, SYNC_ALL_SHADING]);
+        record(&list7, &[], &[to]);
+        record(&list7, &[], &[back]);
+
+        // SAFETY: open command list with valid enhanced texture barriers.
+        unsafe {
+            list7.Close().expect("D3D12 list with shader-resource copy bracket closes cleanly");
+        }
+    }
+
+    #[test]
+    fn twin_side_preserves_valid_enhanced_barrier_sync_and_access_scopes() {
+        assert_eq!(twin_side(SYNC_NONE, ACCESS_NO_ACCESS), (SYNC_ALL, ACCESS_UNORDERED_ACCESS));
+        assert_eq!(
+            twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS),
+            (SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_ALL_SHADING, ACCESS_UNORDERED_ACCESS),
+            (SYNC_ALL_SHADING, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE),
+            (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_COPY, ACCESS_COPY_SOURCE),
+            (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_COMPUTE_SHADING | SYNC_DEPTH_STENCIL, ACCESS_UNORDERED_ACCESS),
+            (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_ALL, ACCESS_COMMON),
+            (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        );
+        assert_eq!(
+            twin_side(SYNC_ALL | SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS),
+            (SYNC_ALL, ACCESS_UNORDERED_ACCESS),
+        );
+    }
+
+    #[test]
+    fn push_twin_barrier_deduplicates_same_resource_and_merges_sync() {
+        let mut batch = Read::default();
+        let res_a = 0x1000usize as *mut core::ffi::c_void;
+        let res_b = 0x2000usize as *mut core::ffi::c_void;
+
+        batch.push_twin_barrier(
+            res_a,
+            [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        );
+        batch.push_twin_barrier(
+            res_a,
+            [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        );
+        batch.push_twin_barrier(
+            res_b,
+            [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        );
+        assert_eq!(batch.twin_barriers.len(), 2);
+        assert_eq!(
+            batch.twin_barriers[0].sync,
+            [SYNC_COMPUTE_SHADING | SYNC_PIXEL_SHADING, SYNC_PIXEL_SHADING | SYNC_COMPUTE_SHADING],
+        );
+        assert_eq!(batch.twin_barriers[0].sub, WHOLE);
+        assert_eq!(batch.twin_barriers[1].resource, res_b);
+
+        // Merging a narrow UAV sync with SYNC_ALL collapses cleanly to SYNC_ALL.
+        batch.push_twin_barrier(
+            res_a,
+            [SYNC_ALL, SYNC_COMPUTE_SHADING],
+            [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        );
+        assert_eq!(batch.twin_barriers.len(), 2);
+        assert_eq!(
+            batch.twin_barriers[0].sync,
+            [SYNC_ALL, SYNC_PIXEL_SHADING | SYNC_COMPUTE_SHADING],
+        );
+    }
+
+    #[test]
+    fn warp_accepts_scoped_enhanced_twin_barriers() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4,
+        };
+
+        // SAFETY: plain WARP D3D12 device/list setup for barrier validation.
+        let setup = unsafe {
+            (|| -> windows::core::Result<(
+                ID3D12Device10,
+                ID3D12CommandAllocator,
+                ID3D12GraphicsCommandList7,
+            )> {
+                let adapter: IDXGIAdapter =
+                    CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                        .EnumWarpAdapter()?;
+                let mut device: Option<ID3D12Device> = None;
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+                let device = device.expect("device").cast::<ID3D12Device10>()?;
+                let alloc: ID3D12CommandAllocator =
+                    device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                let list: ID3D12GraphicsCommandList7 =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)?;
+                Ok((device, alloc, list))
+            })()
+        };
+        let (device, _alloc, list7) = match setup {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("WARP ID3D12Device10/List7 unavailable ({e}): skipped");
+                return;
+            }
+        };
+
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let twin_desc = D3D12_RESOURCE_DESC1 {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 64,
+            Height: 64,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut twin_tex: Option<ID3D12Resource> = None;
+        // SAFETY: valid D3D12 enhanced-barrier UAV texture creation on live WARP device.
+        unsafe {
+            device
+                .CreateCommittedResource3(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &twin_desc,
+                    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+                    None,
+                    None,
+                    None,
+                    &mut twin_tex,
+                )
+                .expect("create enhanced-barrier twin texture");
+        }
+        let twin_tex = twin_tex.expect("twin texture");
+
+        let [twin_to_dst, twin_from_dst] =
+            around(&twin_tex, WHOLE, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_DEST);
+        assert_eq!(twin_to_dst.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_DEST]);
+        assert_eq!(twin_from_dst.access, [ACCESS_COPY_DEST, ACCESS_UNORDERED_ACCESS]);
+
+        let [twin_to_src, twin_from_src] =
+            around(&twin_tex, WHOLE, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
+        assert_eq!(twin_to_src.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE]);
+        assert_eq!(twin_from_src.access, [ACCESS_COPY_SOURCE, ACCESS_UNORDERED_ACCESS]);
+
+        let [twin_to_srv, twin_from_srv] =
+            around(&twin_tex, WHOLE, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
+        assert_eq!(twin_to_srv.access, [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE]);
+        assert_eq!(twin_from_srv.access, [ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS]);
+
+        record(&list7, &[], &[twin_to_dst]);
+        record(&list7, &[], &[twin_from_dst]);
+        record(&list7, &[], &[twin_to_src]);
+        record(&list7, &[], &[twin_from_src]);
+
+        let twin_cases = [
+            ([SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING], [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS]),
+            ([SYNC_PIXEL_SHADING, SYNC_ALL_SHADING], [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS]),
+            ([SYNC_DEPTH_STENCIL, SYNC_COMPUTE_SHADING], [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS]),
+            ([SYNC_COMPUTE_SHADING, SYNC_DEPTH_STENCIL], [ACCESS_UNORDERED_ACCESS, ACCESS_DEPTH_STENCIL_WRITE]),
+            ([SYNC_COPY, SYNC_ALL_SHADING], [ACCESS_COPY_DEST, ACCESS_UNORDERED_ACCESS]),
+            ([SYNC_ALL, SYNC_ALL], [ACCESS_COMMON, ACCESS_COMMON]),
+        ];
+        for (sync, access) in twin_cases {
+            let (s0, a0) = twin_side(sync[0], access[0]);
+            let (s1, a1) = twin_side(sync[1], access[1]);
+            let b = Texture {
+                sync: [s0, s1],
+                access: [a0, a1],
+                layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS],
+                resource: twin_tex.as_raw(),
+                sub: WHOLE,
+                flags: 0,
+            };
+            record(&list7, &[], &[b]);
+        }
+
+        // Multiple subresource entries targeting the same twin inside ONE
+        // `Barrier()` batch must deduplicate into a single `WHOLE` barrier
+        // (D3D12 forbids `BARRIER_DUPLICATE_SUBRESOURCE`), merging sync masks.
+        let mut batch = Read::default();
+        let (s0a, a0a) = twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS);
+        let (s1a, a1a) = twin_side(SYNC_PIXEL_SHADING, ACCESS_UNORDERED_ACCESS);
+        let (s0b, a0b) = twin_side(SYNC_PIXEL_SHADING, ACCESS_UNORDERED_ACCESS);
+        let (s1b, a1b) = twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS);
+        batch.push_twin_barrier(twin_tex.as_raw(), [s0a, s1a], [a0a, a1a]);
+        batch.push_twin_barrier(twin_tex.as_raw(), [s0b, s1b], [a0b, a1b]);
+        assert_eq!(batch.twin_barriers.len(), 1);
+        record(&list7, &[], &batch.twin_barriers);
+
+        let mut batch_all = Read::default();
+        let (s0c, a0c) = twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS);
+        let (s1c, a1c) = twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS);
+        let (s0d, a0d) = twin_side(SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE);
+        let (s1d, a1d) = twin_side(SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS);
+        batch_all.push_twin_barrier(twin_tex.as_raw(), [s0c, s1c], [a0c, a1c]);
+        batch_all.push_twin_barrier(twin_tex.as_raw(), [s0d, s1d], [a0d, a1d]);
+        assert_eq!(batch_all.twin_barriers.len(), 1);
+        assert_eq!(batch_all.twin_barriers[0].sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        record(&list7, &[], &batch_all.twin_barriers);
+
+        record(&list7, &[], &[twin_to_srv]);
+        record(&list7, &[], &[twin_from_srv]);
+
+        // SAFETY: open command list with valid enhanced texture barriers.
+        unsafe {
+            list7.Close().expect("D3D12 list with scoped enhanced twin barriers closes cleanly");
+        }
     }
 }

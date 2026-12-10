@@ -32,11 +32,23 @@ The measurements come from the `logs\play.log` files of real sessions. The setti
 | Test 3: + LarpCity's submission, streaming and shadow fixes, depth of field, vignette and film grain off | 26.5 | 24.6 |
 | Stable 2: + larp.exe DPI aware (measured before the textures-at-speed patch) | 30.9 | 30.6 |
 
-The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the stable 2 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest.
+The test 3 session was spent in a very dense city (11,000 objects drawn per frame in median), the stable 2 one in more varied places (7,000 in median): the gap between them is not only the DPI fix. Since test 2, the object detail distance of 1.5 draws more detailed objects further away, and its cost is not separated from the rest. Test 5 puts it back to the console's 1.
 
 With XeSS 2x frame generation, this gives about 63 FPS shown (median) with the 0.54 render scale, about 54 with the balanced render, about 48 in the dense city of the test 3 session and about 61 in the stable 2 session, against about 50 with larp-amd 4.6.1.
 
 In a very dense city (11,000 to 12,600 objects per frame), the base drops to about 20 to 22 FPS: that is the card's limit.
+
+Tests 6 to 14 were measured with other settings than the supplied ones (most effects low, ray-traced shadows on, render scale 0.7 to 0.9, then from test 12 the console's quality scale, 0.67, with the console's sun, local and soft shadows), so they are not in the table. Step by step, with that profile:
+
+- test 6: about +3%, and steadier (no more half-second hitches);
+- test 7: +7% in a dense city (9,000 to 10,000 objects per frame), at a slightly higher render scale: the card no longer waits for the processor;
+- test 8: no visible change;
+- test 9: +4 to +6% in medium and dense scenes, 53.6 FPS shown in median against 49.7;
+- test 10: no measurable change (+1 to +3% depending on the load, within the spread between scenes);
+- test 11: no measurable change in FPS, but far fewer hitches;
+- test 12: no measurable change;
+- test 13: 31.5 FPS in median over 16 minutes (32.4 at equal load), 62.7 shown;
+- test 14: 29.7 FPS in median over 18 minutes in denser places (9,000 objects per frame), 31.2 at equal load, 59.5 shown.
 
 ## What changes in the engine
 
@@ -55,7 +67,7 @@ larp-amd pull requests included, not yet merged into 4.6.1:
 | [#134](https://github.com/iceboerg00/larp-amd/pull/134) | The game's archives are read in parallel, so HD quality arrives sooner | SleepyYui |
 | [#911](https://github.com/iceboerg00/larp-amd/pull/911) | Loops of the translated shaders exit cleanly at their limit: fewer wasted registers on AMD, so faster shaders, above all the shadow one (gain measured on an RX 6700 XT) | mahhnameisjeff |
 
-[LarpCity](https://github.com/larpcity/larp) pull requests ported into larp-amd's code. None of them changes the shader translator, so nothing is rebuilt:
+[LarpCity](https://github.com/larpcity/larp) pull requests ported into larp-amd's code, some of them through [oopsmishap's larp-amd branch](https://github.com/oopsmishap/larp-amd). #1396, #5514 to #5519, #5294 and #3458 change the shader translator, so shaders are rebuilt once at the first launch:
 
 | PR | What it brings | Author |
 |---|---|---|
@@ -70,14 +82,46 @@ larp-amd pull requests included, not yet merged into 4.6.1:
 | [#3958](https://github.com/larpcity/larp/pull/3958) | Fixed denoising of ray-traced local light shadows (useful from `rt_local_shadows = medium` up) | Hoernchen |
 | [#4784](https://github.com/larpcity/larp/pull/4784) | F10 switch for the depth of field | OrangeCrane1738 |
 | [#3953](https://github.com/larpcity/larp/pull/3953) | F10 switches for the vignette, film grain and lens flares | DrinkYourKoolAid, gamingwithhomie |
+| [#3108](https://github.com/larpcity/larp/pull/3108) | Cutscenes on a screen wider than 16:9: the interface's black strips are left out, so the picture keeps its own bars across the whole width, without a second, deeper pair in the middle 16:9 (since test 5) | BigChenga1 |
+| [#3863](https://github.com/larpcity/larp/pull/3863) | The game's command lists are translated by threads of larp (`defer_lists`); the game then keeps 5 recording threads and its async compute stays off. In a dense city, the card no longer waits for the processor (since test 6) | JonasGMorsch |
+| [#3326](https://github.com/larpcity/larp/pull/3326) | Large late submissions are split into closed groups: the processor prepares while the card runs (since test 6) | larping-clanker |
+| [#3569](https://github.com/larpcity/larp/pull/3569), [#1485](https://github.com/larpcity/larp/pull/1485) | Targeted per-resource barriers instead of global ones, redundant barriers removed (since test 6) | topangag, eyyun |
+| [#1230](https://github.com/larpcity/larp/pull/1230), [#1229](https://github.com/larpcity/larp/pull/1229), [#1448](https://github.com/larpcity/larp/pull/1448), [#2167](https://github.com/larpcity/larp/pull/2167), [#1717](https://github.com/larpcity/larp/pull/1717), [#1881](https://github.com/larpcity/larp/pull/1881) | oopsmishap's "Track A" bundle: untouched empty command lists are not sent, faster recording paths, a faster present, sorted table cursors for ray tracing, small copies in shared heaps, AVX2 BCPack decompression (since test 7) | Logan1h, talfour, ExzoTikStyle, vanya890, eipastel, scratchyone |
+| [#2581](https://github.com/larpcity/larp/pull/2581) | larp's helper lists are joined to the game's submission: fewer submissions per frame (`coalesce_sends`, since test 7) | razinhs |
+| [#2416](https://github.com/larpcity/larp/pull/2416) | No more per-draw COM casts, fewer locks on binds and submissions (since test 7) | molodayamama |
+| [#4241](https://github.com/larpcity/larp/pull/4241), [#2112](https://github.com/larpcity/larp/pull/2112) | Texture transitions and constant pre-copy barriers batched per list (since test 7) | sagita88123, scratchyone |
+| [#1444](https://github.com/larpcity/larp/pull/1444), [#4230](https://github.com/larpcity/larp/pull/4230) | Ray tracing: live BLAS table in the card's memory, coalesced barriers, batched map locks, structure checks cached per list (since test 7) | eyyun, sagita88123 |
+| [#3765](https://github.com/larpcity/larp/pull/3765) | The ray-traced shadow shader skips procedural primitives and loads its data in vectors (since test 7) | ZerefDragnee1l |
+| [#1396](https://github.com/larpcity/larp/pull/1396) | Fewer instructions around raw and constant loads in the translated shaders (translator, since test 8) | xstraok |
+| [#5499](https://github.com/larpcity/larp/pull/5499) | Streamed geometry kept whole in the card's memory on cards of 14 GiB or more: no more copy-queue waits for its tile mappings (since test 8) | vezlin1 |
+| [#5401](https://github.com/larpcity/larp/pull/5401) | AMD root signatures: constants first, unused stages denied (since test 8) | snakeed |
+| [#4487](https://github.com/larpcity/larp/pull/4487) | XeSS frame generation runs on a compute queue of its own: the card no longer idles while it makes the generated frame (`xefg_queue`, since test 9) | JonasGMorsch |
+| [#5516](https://github.com/larpcity/larp/pull/5516), [#5514](https://github.com/larpcity/larp/pull/5514), [#5518](https://github.com/larpcity/larp/pull/5518), [#5519](https://github.com/larpcity/larp/pull/5519) | Translator: native bitfield extracts, the console's division sequences folded into one division, a modulo moved out of the memory accesses' hot path, faster float class tests and 24-bit multiplies. Exact, so the picture does not change (since test 10) | vezlin1 |
+| [#5502](https://github.com/larpcity/larp/pull/5502) | Render targets and depth buffers that the shaders then read keep their compression: the card no longer decompresses them at each such use (`keep_compression`, since test 11) | vezlin1 |
+| [#5501](https://github.com/larpcity/larp/pull/5501) | The twins of depth textures are ordered by barriers on them alone, instead of global barriers that drain the whole card (`scoped_twin_barriers`, since test 11) | vezlin1 |
+| [#5294](https://github.com/larpcity/larp/pull/5294), in part | Translator: fewer address and bound instructions around raw and constant loads on waves of 64 (since test 11) | xstraok |
+| [#3458](https://github.com/larpcity/larp/pull/3458) | Translator: table constant views read at fixed places go through root views of their own, in one step instead of a chain of several (`direct_constants`, since test 12). Since test 14, with the fix posted in its review: those views read no further than the old way did | egemego, AritoUser |
+| [#5498](https://github.com/larpcity/larp/pull/5498) | The ray tracing structures of the static world are built for faster rays (`rt_fast_trace`, since test 12) | vezlin1 |
+| [#5497](https://github.com/larpcity/larp/pull/5497) | Two of larp's read-only root views marked static, so the driver can cache their loads (since test 12) | vezlin1 |
+| [#5573](https://github.com/larpcity/larp/pull/5573), [#5646](https://github.com/larpcity/larp/pull/5646) | Processor side: command allocators go back to the thread that used them; no lock and no allocation in a submission where no copy in the card's memory changed (since test 12) | brutalizer69, modeape |
+| [#5576](https://github.com/larpcity/larp/pull/5576) | A depth twin's copy clamped to its texture's mips and slices, where it copied nothing before (since test 12) | al-elessar |
+| [#5243](https://github.com/larpcity/larp/pull/5243) | A barrier after the game's cull of distant lit windows, against the lights of closed interiors flickering at night on AMD ([#3622](https://github.com/larpcity/larp/issues/3622); `window_cull_order`, since test 13) | FixItFoundry |
 
-Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`). Every anisotropic filter of the game uses at least the chosen number of samples, here 16, the maximum. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
+From oopsmishap's branch as well: the cascaded shadow replacement shader, rewritten (about 3 times faster on an RX 7900 XTX at 1440p, the same output bit for bit, since test 6), and procedural primitives skipped in the translated ray queries (since test 8).
+
+Own patch, in the code: **raised anisotropic filtering** (`LARP_ANISOTROPY`, the `anisotropy` key). Every anisotropic filter of the game uses at least the chosen number of samples, up to 16. This covers the filters of its descriptor tables and, since test 3, the ones declared in the code of its shaders: about 1,000 of 65,000 filters, mostly 4x. Other filters do not change. Since test 5, the supplied `options.ini` leaves it at `default`, the game's own filtering, so as not to go above the console. The idea of extending it to the shaders' filters comes from LarpCity (Jordan, `LARP_ANISO_16`).
 
 Own patch, since stable 2: **DPI awareness**. larp.exe has no DPI manifest, so at a display scale other than 100% Windows scaled its window: the picture went through a scaled composition, a little softer, with a one-pixel bar at the right edge of a 3440x1440 screen at 125%. larp.exe now declares itself DPI aware when it starts, and the "Override high DPI scaling" compatibility option is no longer needed.
 
-Own patch, since stable 2: **textures kept rising at speed** (`texture_speed_drop`, F10 Picture page). While the camera moves faster than a threshold, the game's texture streaming stops raising textures to finer levels and lowers the ones on their way up, so HD arrives only once you slow down. With `texture_speed_drop = off` the threshold is held far above any speed, so textures keep rising while driving or flying; `on` puts the game's value back, live. The streaming memory budget is not touched. The log gives the game's threshold and, every five minutes, how much of the time was spent over it.
+Own patch, since stable 2: **textures kept rising at speed** (`texture_speed_drop`, F10 Picture page). While the camera moves faster than a threshold, the game's texture streaming stops raising textures to finer levels and lowers the ones on their way up, so HD arrives only once you slow down. With `texture_speed_drop = off` the threshold is held far above any speed, so textures keep rising while driving or flying; `on` puts the game's value back, live. The streaming memory budget is not touched. The log gives the game's threshold and, every five minutes, how much of the time was spent over it. Since test 5, the supplied `settings.ini` keeps `on`, the console's behaviour.
 
-Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Here it holds 1.5.
+Own patch, since test 7: **a null descriptor table** in place of a table handle outside the heap, against two device removals seen during the tests.
+
+Own patch, since test 9: **bytes going up on the graphics queue** (`copies_on_graphics`). The game's buffers going up to the card are sent on the graphics queue, in the submission's batch, and no longer on the copy queue, which the card waited for: about 3% of each frame's time in test 8.
+
+Own patch, since test 12: **larp's own shaders compiled at the highest optimization level** (the indirect argument clamp, the ray tracing structure helpers, the card compare and fetch, the planes, the sharpening), as LarpCity #5476 does for the ray tracing ones.
+
+Patch taken from LarpCity: **object detail distance hold** (`lod_scale`). The game resets this distance to 1 when it starts; the patch puts the chosen value back. It does nothing when `lod_scale = default`. Since test 5, the supplied `settings.ini` leaves `lod_scale = default`, the console's value, so the hold does nothing.
 
 Own keys added to the `bin/launch.ps1` launcher, set in `options.ini`:
 
@@ -86,7 +130,17 @@ Own keys added to the `bin/launch.ps1` launcher, set in `options.ini`:
 | `upscaler_scale` | `default`, or 0.33 to 1 | Fine render scale, between the F10 menu's steps |
 | `anisotropy` | `default`, 2, 4, 8 or 16 | Least number of samples used by the game's anisotropic filters: 16 puts them all at the maximum |
 | `card_times` | `off` or `on` | Measures the card's time per part of the frame, in the log |
-| `virtual_hud` | `off` or `on` | Experimental virtual HUD of #661 (it resets the renderer after about 30 s) |
+| `virtual_hud` | `off` or `on` | Virtual HUD of #661, experimental: the game itself lays out the whole HUD for the screen's width. `on` since test 5. No renderer reset at `screen edges` 100%; another placement or scale in F10 resets it about 30 s after the start |
+| `defer_lists` | `off`, `on` or `auto` | The game's command lists translated by threads of larp (#3863). `on` here; `auto` tries both ways in game and keeps the faster; `off` as before test 6 |
+| `coalesce_sends` | `on` or `off` | larp's helper lists joined to the game's submission (#2581). `off` is the way back |
+| `skip_untouched_lists` | `on` or `off` | The game's untouched empty lists are not sent (#1230). `off` is the way back |
+| `copies_on_graphics` | `on` or `off` | Bytes going up sent on the graphics queue (own patch). `off` is the way back |
+| `xefg_queue` | `compute` or `graphics` | XeSS frame generation on a compute queue of its own (#4487). `graphics` is the way back |
+| `keep_compression` | `on` or `off` | Textures that the shaders read kept compressed (#5502). `off` is the way back |
+| `scoped_twin_barriers` | `on` or `off` | Barriers on the depth twins alone (#5501). `off` is the way back |
+| `direct_constants` | `on` or `off` | Table constant views read through root views of their own (#3458). Part of the shader translation: a change rebuilds the shaders at the next start. `off` is the way back |
+| `rt_fast_trace` | `on` or `off` | Static ray tracing structures built for faster rays (#5498). `off` is the way back |
+| `window_cull_order` | `on` or `off` | A barrier after the cull of distant lit windows (#5243). `off` is the way back |
 
 ## The settings files
 
@@ -95,7 +149,7 @@ They are laid out as in the game folder:
 | In this repository | Role |
 |---|---|
 | [`bin/launch.ps1`](bin/launch.ps1) | larp-amd 4.6.1's launcher, with the own keys |
-| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, 16x anisotropy, `pipeline_wait = 8`, `game_taa = keep` |
+| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, `pipeline_wait = 8`, `game_taa = keep`, `defer_lists = on` |
 | [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | The game's graphics settings, which the F10 menu also changes |
 
 Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus in English; change it to your language if you like (`fr`, `de`, `pl`, `tr`, `zh-CN`, `zh-TW`). The game's own language does not come from these files.
@@ -103,23 +157,16 @@ Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus
 ## Visual settings: differences from larp-amd
 
 <!-- reglages:debut -->
-larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd.
+larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd. Since test 5, no setting goes above the game's own value on the console (Series X).
 
 **Sharper or more detailed than larp-amd**
 
 | Setting | larp-amd | This fork | Effect |
 |---|---|---|---|
-| Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | balanced: 0.58, about 2000x832 | Finer picture |
-| FSR sharpening (`upscaler_sharpening`) | off | 0.5 | Sharper picture |
-| Object detail distance (`lod_scale`) | 1 | 1.5 | Objects and trees detailed further away. The game resets this distance to 1 when it starts: a patch of the fork holds it |
-| Texture distance (`tex_lod_scale_global`) | 1 | 1.5 | HD textures further away |
-| Textures upgraded to HD per frame (`max_tex_upgrades_per_frame`) | 5 | 40 | HD arrives sooner |
-| Distant objects as impostors (`imposter_quality`) | medium | high | Finer distance |
-| Anisotropic filtering (`anisotropy`, in `options.ini`) | the game's, mostly 4x | at least 16x | Ground and roads sharper in the distance |
-| Motion blur (`motion_blur`) | on | off | Sharp picture in motion |
+| Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | quality: 0.67, about 2288x960, the console's scale | Finer picture |
+| FSR sharpening (`upscaler_sharpening`) | off | 0.7 | Sharper picture |
 | Depth of field (`depth_of_field`) | on | off | The whole picture stays sharp, with no blur in the foreground or far away |
 | Film grain (`film_grain`) | on | off | Picture without grain (experimental setting) |
-| Textures at speed (`texture_speed_drop`) | lowered while the camera moves fast | kept rising | HD textures also while driving or flying (new in stable 2) |
 
 **Less sharp or less detailed than larp-amd, for FPS**
 
@@ -153,10 +200,11 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Pipeline wait (`pipeline_wait`, in `options.ini`) | full | 8 milliseconds at most: fewer stutters, but an object whose pipeline is not ready may miss a frame |
 | Output resolution (`resolution`) | 3840x2160, the console's | 3440x1440, the screen's |
 | HUD placement (`hud_placement`) | centred in 16:9 | at the screen edges |
+| Virtual HUD (`virtual_hud`, in `options.ini`) | off: at the screen edges, only the minimap moves | on: the game itself lays out the whole HUD at the screen edges, blurred backdrops and icons included |
 | Window (`borderless`) | as it is | borderless fullscreen |
 | Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
-Three settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off) and terrain shadows (0). All the others stay at `default`, as in larp-amd: sun shadows, reflections, lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
+Four settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off), terrain shadows (0) and textures at speed (`texture_speed_drop = on`: lowered while the camera moves fast, as on the console). All the others stay at `default`, as in larp-amd: sun shadows, object and texture distances, texture upgrades per frame, impostors, anisotropic filtering, reflections, motion blur (on, as on the console, since test 10), lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
 <!-- reglages:fin -->
 
 ## Install
@@ -166,7 +214,7 @@ Three settings are written at the console's value, so they make no difference: s
    - **the simplest way**: download the ZIP of the latest version from the [Releases](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases). It holds `bin\larp.exe`, the replacement shaders and the three settings files;
    - **or** build it (see below). `target\release\larp.exe` goes into `bin\`, the content of `target\shader-replace\` into `bin\shader-replace\`, and the three settings files of this repository to their places.
 3. First back up your `bin\larp.exe`, `bin\launch.ps1`, `options.ini` and `data\7952987A\settings.ini`. Then copy the new files over the larp-amd 4.6.1 folder. Adapt `resolution` and `language` in `settings.ini`.
-4. At the first launch, all shaders are rebuilt, because the translator changed (#833, #911). Allow 20 to 40 minutes on the title screen. Later launches are quick. Coming from a test version, nothing is rebuilt.
+4. At the first launch, all shaders are rebuilt, because the translator changed (#833, #911, #1396, #5514 to #5519, and since tests 11 and 12 #5294 and #3458). Allow 20 to 40 minutes on the title screen (about 18 minutes with a Ryzen 9 5900X). Later launches are quick.
 
 ## Build
 
@@ -178,7 +226,7 @@ cargo build --release -p larp
 
 ## Caution
 
-- Do not change the upscaler mode in F10 during a session. Change it, then restart the game. Otherwise the rendering degrades until the next start (see [#717](https://github.com/iceboerg00/larp-amd/issues/717)).
+- Do not change the upscaler mode in F10 during a session. Change it, then restart the game. Otherwise the rendering degrades until the next start (see [#717](https://github.com/iceboerg00/larp-amd/issues/717)): in tests 13 and 14, each change gave memory errors in the log and freezes of 1 to 3 seconds.
 - Keep `fg_proxy = off`. FSR frame generation through AMD's swap chain crashed the RX 6900 XT twice. FSR with larp's pacing was less smooth. XeSS remains the best choice on this card.
 - Download larp and larp-amd only from their official GitHub pages.
 - Never run a command found in an issue comment, such as `iex (irm ...)`. Trapped comments of this kind circulate under LarpCity's issues.
@@ -192,7 +240,9 @@ cargo build --release -p larp
 | [amd-4.6.1-test.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.2) | test | 2026-12-09 | Test 1 without the hidden cursor, with the balanced render (0.58), the console's sun shadows and the object detail distance at 1.5 |
 | [amd-4.6.1-test.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.3) | test | 2026-12-09 | Test 2 + 11 LarpCity PRs (submissions to the card, texture streaming, shadows), 16x anisotropy for the shaders' filters too, depth of field, vignette and film grain off (F10 switches) |
 | [amd-4.6.1-stable.2](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.2) | stable | 2026-12-09 | Test 3 + larp.exe DPI aware (sharp window at any display scale, no more one-pixel bar) and textures kept rising at speed |
-| [amd-4.6.1-stable.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.3) | stable | 2026-12-09 | Stable 2 with larp's menus in English in the supplied `settings.ini` (`language = en`). Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
+| [amd-4.6.1-stable.3](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.3) | stable | 2026-12-09 | Stable 2 with larp's menus in English in the supplied `settings.ini` (`language = en`) |
+| [amd-4.6.1-test.10](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-test.10) | test | 2026-12-10 | Stable 3 + the local tests 5 to 9, never published: no partial black bars in cutscenes (#3108), the whole HUD at the screen edges, no setting above the console's (Series X) value; the game's command lists translated by larp's threads (#3863), fewer and steadier submissions (Track A, #2581, #3326 and others), #1396, XeSS frame generation on its own queue (#4487), uploads on the graphics queue. Then 4 exact translator PRs (#5514 to #5519). Shaders are rebuilt at the first launch |
+| [amd-4.6.1-stable.4](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases/tag/amd-4.6.1-stable.4) | stable | 2026-12-10 | Test 10 + the local tests 11 to 14, never published: textures kept compressed (#5502), barriers on the depth twins alone (#5501), table constants through root views (#3458, with its review fix), static ray tracing structures built for faster rays (#5498), processor-side PRs (#5573, #5646), a barrier against the flickering windows of closed interiors at night (#5243), part of #5294. Shaders are rebuilt at the first launch. Code in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch |
 
 A new feature first goes through a test version. It joins the stable one once played without trouble.
 

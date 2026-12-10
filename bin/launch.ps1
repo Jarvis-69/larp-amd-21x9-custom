@@ -19,7 +19,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default' }
+$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default'; defer_lists = 'off'; coalesce_sends = 'on'; skip_untouched_lists = 'on'; copies_on_graphics = 'on'; xefg_queue = 'compute'; keep_compression = 'on'; scoped_twin_barriers = 'on'; direct_constants = 'on'; rt_fast_trace = 'on'; window_cull_order = 'on' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -129,6 +129,33 @@ if ($opt['card_times'] -notin 'off', 'on') {
 if ($opt['anisotropy'] -notin 'default', '2', '4', '8', '16') {
     throw "${ini}: anisotropy is default, 2, 4, 8 or 16, not $($opt['anisotropy'])"
 }
+# perso (test 6): the title's list calls translated by threads of larp (LARP_DEFER_LISTS, larpcity#3863): off, on, or auto (larp keeps the faster way).
+if ($opt['defer_lists'] -notin 'off', 'on', 'auto') {
+    throw "${ini}: defer_lists is off, on or auto, not $($opt['defer_lists'])"
+}
+# perso (test 7): the layer's helper lists joined to the submission's ExecuteCommandLists call (LARP_COALESCE_SENDS, larpcity#2581),
+# and the title's untouched empty lists not sent (LARP_OPT_SKIP_UNTOUCHED_LISTS, larpcity#1230). Both on by default; off is the way back.
+# perso (test 9): the bytes going up sent on the graphics queue in the submission's call, not the copy queue that it waited
+# for (LARP_COPIES_ON_GRAPHICS); on by default, off is the way back.
+# perso (test 11): textures the game's shaders read keep their layout, so the card keeps them compressed
+# (LARP_KEEP_SHADER_RESOURCE, larpcity#5502), and depth twins ordered by barriers on them alone instead of global ones
+# (LARP_SCOPED_TWIN_BARRIERS, larpcity#5501). Both on by default; off is the way back.
+# perso (test 12): table constant views read at fixed offsets through root SRVs of their own (LARP_DIRECT_CONSTANTS,
+# larpcity#3458; part of the shader translation, so a change rebuilds the shader cache), and static ray tracing
+# structures built for fast tracing (LARP_RT_FAST_TRACE, larpcity#5498). Both on by default; off is the way back.
+# perso (test 13): the title's distant-window emissive cull is followed by a barrier, so later work reads the
+# window list it wrote (LARP_WINDOW_CULL_ORDER, larpcity#5243, against windows flickering at night, #3622).
+# On by default; off is the way back.
+foreach ($key in 'coalesce_sends', 'skip_untouched_lists', 'copies_on_graphics', 'keep_compression', 'scoped_twin_barriers', 'direct_constants', 'rt_fast_trace', 'window_cull_order') {
+    if ($opt[$key] -notin 'on', 'off') {
+        throw "${ini}: $key is on or off, not $($opt[$key])"
+    }
+}
+# perso (test 9): XeSS frame generation's interpolation on a compute queue of its own (larpcity#4487), or on the graphics
+# queue as before (LARP_XEFG_QUEUE=graphics, the way back).
+if ($opt['xefg_queue'] -notin 'compute', 'graphics') {
+    throw "${ini}: xefg_queue is compute or graphics, not $($opt['xefg_queue'])"
+}
 
 # Intel XeSS frame generation: Intel's own SDK release, fetched once into bin\xess when xess_fg asks for it
 # (pinned and checked against its SHA-256; not shipped: Intel's licence, and 77 MB). Only its two DLLs and the licence.
@@ -196,6 +223,16 @@ if ($opt['virtual_hud'] -eq 'on') { $env:LARP_EXPERIMENTAL_VIRTUAL_HUD = '1' }
 if ($opt['upscaler_scale'] -ne 'default') { $env:LARP_UPSCALER_SCALE = $opt['upscaler_scale'] }
 if ($opt['card_times'] -eq 'on') { $env:LARP_CARD_TIMES = '1' }
 if ($opt['anisotropy'] -ne 'default') { $env:LARP_ANISOTROPY = $opt['anisotropy'] }
+if ($opt['defer_lists'] -eq 'on') { $env:LARP_DEFER_LISTS = '1' } elseif ($opt['defer_lists'] -eq 'auto') { $env:LARP_DEFER_LISTS = 'auto' }
+if ($opt['coalesce_sends'] -eq 'off') { $env:LARP_COALESCE_SENDS = '0' }
+if ($opt['skip_untouched_lists'] -eq 'off') { $env:LARP_OPT_SKIP_UNTOUCHED_LISTS = '0' }
+if ($opt['copies_on_graphics'] -eq 'off') { $env:LARP_COPIES_ON_GRAPHICS = '0' }
+if ($opt['xefg_queue'] -eq 'graphics') { $env:LARP_XEFG_QUEUE = 'graphics' }
+if ($opt['keep_compression'] -eq 'off') { $env:LARP_KEEP_SHADER_RESOURCE = '0' }
+if ($opt['scoped_twin_barriers'] -eq 'off') { $env:LARP_SCOPED_TWIN_BARRIERS = '0' }
+if ($opt['direct_constants'] -eq 'off') { $env:LARP_DIRECT_CONSTANTS = '0' }
+if ($opt['rt_fast_trace'] -eq 'off') { $env:LARP_RT_FAST_TRACE = '0' }
+if ($opt['window_cull_order'] -eq 'off') { $env:LARP_WINDOW_CULL_ORDER = '0' }
 # No replacement shaders: an empty folder of them (LARP_SHADER_REPLACE names a folder; '0' was read as one and larp quit).
 if ($opt['shader_replace'] -eq 'off') { $none = Join-Path $bin 'shader-replace-none'; New-Item -ItemType Directory -Force $none | Out-Null; $env:LARP_SHADER_REPLACE = $none }
 
