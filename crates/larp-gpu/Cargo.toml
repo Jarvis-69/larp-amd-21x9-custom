@@ -33,9 +33,9 @@ windows = { workspace = true, features = [
 
 # D3D12 Memory Allocator (`d3d12ma/`, `build.rs`); blake3 checks the FidelityFX sources.
 [build-dependencies]
-blake3.workspace = true
 cc = "1"
-# The digest of shader_cache.rs the shader cache keys on (`build.rs`, `../larp-shader/src_hash.rs`).
+# The digest of shader_cache.rs the shader cache keys on (`build.rs`, `../larp-shader/src_hash.rs`),
+# and the FidelityFX sources' check.
 blake3.workspace = true
 proc-macro2 = "1"
 quote = "1"
