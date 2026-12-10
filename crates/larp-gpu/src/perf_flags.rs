@@ -97,5 +97,25 @@ pub(crate) fn geometry_whole() -> bool {
     env_bool(&ON, "LARP_GEOMETRY_WHOLE", "streamed geometry's pieces committed whole, not mapped tile by tile")
 }
 
-/// The card memory, in bytes, from which [`geometry_whole`] is worth it: 16 GiB.
-pub(crate) const GEOMETRY_WHOLE_VRAM: u64 = 16 << 30;
+/// The card memory, in bytes, from which [`geometry_whole`] is worth it:
+/// 14 GiB (larpcity#5499). A 16 GB card reports a few dozen MiB less than
+/// 16 GiB (an RX 6900 XT 16,337 MiB), which `16 << 30` left on mapped
+/// tiles; 8 to 12 GB cards stay there.
+pub(crate) const GEOMETRY_WHOLE_VRAM: u64 = 14 << 30;
+
+/// Whether a card of `dedicated` bytes of its own memory has the room for
+/// [`geometry_whole`].
+#[inline]
+pub(crate) fn geometry_whole_fits(dedicated: u64) -> bool {
+    dedicated >= GEOMETRY_WHOLE_VRAM
+}
+
+#[inline]
+pub(crate) fn opt_skip_untouched_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_OPT_SKIP_UNTOUCHED_LISTS",
+        "skip submitting untouched title command lists",
+    )
+}

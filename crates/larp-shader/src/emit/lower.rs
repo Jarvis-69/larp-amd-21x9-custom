@@ -544,6 +544,8 @@ struct Lower<'a> {
     /// Each [`Atom::QuadLive`] as its kill's branch takes it ([`Self::quad_live`]), and
     /// those taken as true there.
     quad_live: HashMap<Value, V>,
+    /// By console block: it lies on a cycle of the control flow ([`Self::in_loop`]).
+    looped: HashMap<usize, bool>,
     quad_live_on: HashSet<Value>,
     /// [`quad_blocks`], made at the first kill.
     quad_whole: Option<Option<Vec<bool>>>,
@@ -2546,6 +2548,17 @@ pub fn host_uses_wave32() -> bool {
     FORCED_WAVE32.get() || HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
 }
 
+/// Whether the host's waves are not of 32 lanes (AMD's are of 64; not yet
+/// known, as in `larp translate` without a device, counts as 64), whatever
+/// lane pairing makes of them.
+pub fn host_waves_of_64() -> bool {
+    #[cfg(test)]
+    if let Some(wave32) = TEST_HOST_WAVE32.get() {
+        return !wave32;
+    }
+    HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) != 32
+}
+
 thread_local! {
     /// See [`with_forced_wave32`].
     static FORCED_WAVE32: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3270,6 +3283,7 @@ impl<'a> Lower<'a> {
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
             quad_live: HashMap::new(),
+            looped: HashMap::new(),
             quad_live_on: HashSet::new(),
             quad_whole: None,
             quad_pos: None,
@@ -4620,18 +4634,19 @@ impl<'a> Lower<'a> {
         if let Some(g) = guard {
             missing = self.s.m.bin(c, Bin::And, missing, g);
         }
-        let places = k(self, MEMORY_FAULTS - 1);
-        let place = self.s.m.bin(c, Bin::URem, page, places);
-        let one = k(self, 1);
-        let place = self.s.m.bin(c, Bin::Add, place, one);
-        let k2 = k(self, 2);
-        let place = self.s.m.bin(c, Bin::Shl, place, k2);
         let faults = self.s.root_uav_handle(SLOT_FAULTS);
         let void = self.s.t.void;
         let mask = self.s.m.i8(1);
         let at = self.begin_guarded(Some(missing));
+        let fc = self.cur;
+        let places = k(self, MEMORY_FAULTS - 1);
+        let place = self.s.m.bin(fc, Bin::URem, page, places);
+        let one = k(self, 1);
+        let place = self.s.m.bin(fc, Bin::Add, place, one);
+        let k2 = k(self, 2);
+        let place = self.s.m.bin(fc, Bin::Shl, place, k2);
         self.s.op(
-            self.cur,
+            fc,
             "rawBufferStore.i32",
             Attr::NoUnwind,
             void,
@@ -5259,39 +5274,14 @@ impl<'a> Lower<'a> {
         self.s.m.bin(c, Bin::Or, sign, result)
     }
 
-    /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
-    /// top bit when `signed`; widths from 32 on take every bit. A signed
-    /// field that runs past bit 31 extends from bit 31, as the hardware
-    /// does: the shift is arithmetic then.
-    fn bfe(&mut self, a: V, off: V, width: V, signed: bool) -> V {
-        let c = self.cur;
-        let (k31, k32, zero, one, ones) = (
-            self.s.m.i32(31),
-            self.s.m.i32(32),
-            self.s.m.i32(0),
-            self.s.m.i32(1),
-            self.s.m.i32(u32::MAX),
-        );
-        let off = self.s.m.bin(c, Bin::And, off, k31);
-        let shift = if signed { Bin::AShr } else { Bin::LShr };
-        let shifted = self.s.m.bin(c, shift, a, off);
-        let full = self.s.m.cmp(c, pred::IUGE, width, k32);
-        let w = self.s.m.bin(c, Bin::And, width, k31);
-        let mask = self.s.m.bin(c, Bin::Shl, one, w);
-        let mask = self.s.m.bin(c, Bin::Sub, mask, one);
-        let mask = self.s.m.select(c, full, ones, mask);
-        let r = self.s.m.bin(c, Bin::And, shifted, mask);
-        if !signed {
-            return r;
-        }
-        // Sign-extend a field narrower than 32 bits (none for width 0).
-        let left = self.s.m.bin(c, Bin::Sub, k32, w);
-        let left = self.s.m.bin(c, Bin::And, left, k31);
-        let t = self.s.m.bin(c, Bin::Shl, r, left);
-        let t = self.s.m.bin(c, Bin::AShr, t, left);
-        let is0 = self.s.m.cmp(c, pred::EQ, w, zero);
-        let keep = self.s.m.bin(c, Bin::Or, full, is0);
-        self.s.m.select(c, keep, r, t)
+    /// Native 1-op DXIL `Ibfe` (51) / `Ubfe` (52): extracts `width[4:0]` bits
+    /// starting at `off[4:0]` from `a`, sign-extended when `signed` (0 when
+    /// `width[4:0] == 0`; arithmetic/logical shift by `off[4:0]` when
+    /// `width[4:0] + off[4:0] >= 32`). Bit-exact with RDNA2 `v_bfe_u32/i32`.
+    fn bfe_op(&mut self, a: V, off: V, width: V, signed: bool) -> V {
+        let op = if signed { 51 } else { 52 };
+        self.s
+            .op(self.cur, "tertiary.i32", Attr::ReadNone, self.s.t.i32, op, &[width, off, a])
     }
 
     /// Whether an f32 value is NaN, tested in integer arithmetic so host
@@ -6856,8 +6846,31 @@ impl<'a> Lower<'a> {
     /// runs to [`LOOP_LIMIT`] in every such lane: draws of 0.3 to 1.3 s each, then DEVICE_HUNG.
     /// With its own value a helper lane matches in the first pass and leaves; what a helper lane
     /// computes only feeds derivatives, and its stores are dropped.
+    /// Whether console block `b` lies on a cycle of the control flow: it
+    /// reaches itself through its predecessors (found once per block asked).
+    fn in_loop(&mut self, b: usize) -> bool {
+        if let Some(&found) = self.looped.get(&b) {
+            return found;
+        }
+        let blocks = &self.x.p.blocks;
+        let mut seen = vec![false; blocks.len()];
+        let mut work: Vec<usize> = blocks[b].preds.clone();
+        let mut found = false;
+        while let Some(q) = work.pop() {
+            if q == b {
+                found = true;
+                break;
+            }
+            if !std::mem::replace(&mut seen[q], true) {
+                work.extend(&blocks[q].preds);
+            }
+        }
+        self.looped.insert(b, found);
+        found
+    }
+
     fn helper_reads_own(&mut self, own: V, first: V) -> V {
-        if !self.s.pixel {
+        if !self.s.pixel || (host_waves_of_64() && !self.in_loop(self.cur_ir)) {
             return first;
         }
         let c = self.cur;
@@ -8298,12 +8311,42 @@ impl<'a> Lower<'a> {
                 (r, None)
             }
             "s_bfe_u32" | "s_bfe_i32" => {
-                // src1: offset in bits 0-4, width in bits 16-22.
+                // src1: offset in bits 0-4, width in bits 16-22 (0..127; widths >= 32
+                // take all remaining bits, so keep the `w >= 32` guard for `s_bfe`).
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
-                let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
-                let w = self.s.m.bin(c, Bin::LShr, b, k16);
-                let w = self.s.m.bin(c, Bin::And, w, k127);
-                (self.bfe(a, b, w, name == "s_bfe_i32"), None)
+                let signed = name == "s_bfe_i32";
+                let r = if let Some(bk) = self.s.m.int_value(b) {
+                    let bk = bk as u32;
+                    let off_k = bk & 31;
+                    let w_k = (bk >> 16) & 0x7F;
+                    if w_k >= 32 {
+                        let sh = self.s.m.i32(off_k);
+                        self.s
+                            .m
+                            .bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, sh)
+                    } else {
+                        let (wk, ok) = (self.s.m.i32(w_k), self.s.m.i32(off_k));
+                        self.bfe_op(a, ok, wk, signed)
+                    }
+                } else {
+                    let (k16, k127, k31, k32) = (
+                        self.s.m.i32(16),
+                        self.s.m.i32(0x7F),
+                        self.s.m.i32(31),
+                        self.s.m.i32(32),
+                    );
+                    let w = self.s.m.bin(c, Bin::LShr, b, k16);
+                    let w = self.s.m.bin(c, Bin::And, w, k127);
+                    let full = self.s.m.cmp(c, pred::IUGE, w, k32);
+                    let off = self.s.m.bin(c, Bin::And, b, k31);
+                    let all = self
+                        .s
+                        .m
+                        .bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, off);
+                    let part = self.bfe_op(a, b, w, signed);
+                    self.s.m.select(c, full, all, part)
+                };
+                (r, None)
             }
             "s_and_b32" | "s_or_b32" | "s_xor_b32" | "s_andn2_b32" | "s_orn2_b32"
             | "s_nand_b32" | "s_nor_b32" | "s_xnor_b32" => {
@@ -9722,6 +9765,8 @@ impl<'a> Lower<'a> {
         let zero = self.s.m.i32(0);
         let (in_heap, slot, offset) = self.in_heap(entry);
         let at = self.s.m.select(c, in_heap, offset, zero);
+        // (The host keeps a table's constants below `CONSTANTS_REACH`.)
+        self.s.bounded.insert(at);
         let h = self.s.heap_handle(c, slot, false, per_lane, (11, 0));
         if let Source::Loaded { load, first } = src {
             self.constants.insert((c, *load, *first), (h, at));
@@ -10012,6 +10057,7 @@ impl<'a> Lower<'a> {
         let (in_heap, _, offset) = self.in_heap(index);
         let shift = self.shift_at(index);
         let bytes = self.s.m.select(self.cur, in_heap, offset, shift);
+        self.s.shifts.insert(bytes);
         // A missing table can address other words in the bound scratch chunk.
         // The low 28 bits of every tagged word are a byte offset in units of 16.
         ViewShift { bytes, maximum: 0xffff_fff0 }
@@ -10041,7 +10087,9 @@ impl<'a> Lower<'a> {
             &[h, byte, iu, mask, align],
         );
         let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        let v = self.as_int(f);
+        self.s.shifts.insert(v);
+        v
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
@@ -10781,6 +10829,11 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_div_fixup_f32" => {
+                if self.match_div_chain(inst) {
+                    let (den, num) = (f(self, 1)?, f(self, 2)?);
+                    let rf = self.s.m.bin(c, Bin::SDiv, num, den);
+                    return float(self, rf);
+                }
                 let (q, den, num) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let (qi, di, ni) = (self.as_int(q), self.as_int(den), self.as_int(num));
                 let (ksign, kabs, kinf) = (
@@ -12310,6 +12363,428 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Recognizes the standard console RDNA 2 software IEEE `fdiv` sequence ending at
+    /// `v_div_fixup_f32(q1, den, num)`:
+    /// `v_div_scale_f32(num)` + `v_div_scale_f32(den) -> VCC` + `v_rcp_f32(den_s)` +
+    /// 0..=2 Newton-Raphson FMA refinement steps + `v_mul_f32(num_s, rcp)` +
+    /// `v_fma_f32(-den_s, q0, num_s)` + `v_div_fmas_f32(rem, rcp, q0, VCC)` +
+    /// `v_div_fixup_f32(q1, den, num)`.
+    /// When strictly verified, `v_div_fixup_f32` folds to a single flagless IEEE `fdiv`,
+    /// allowing `opt.rs` DCE to eliminate all dead intermediate DXIL instructions.
+    fn match_div_chain(&self, fixup: &Inst) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum FArg {
+            Val(Value, bool, bool),
+            Bits(u32),
+        }
+        let neg_arg = |a: FArg| match a {
+            FArg::Val(v, abs, neg) => FArg::Val(v, abs, !neg),
+            FArg::Bits(b) => FArg::Bits(b ^ 0x8000_0000),
+        };
+        let p = self.x.p;
+        let find_def = |val: Value| -> Option<&Inst> {
+            let &b = self.def_block.get(&val)?;
+            p.blocks[b]
+                .insts
+                .iter()
+                .find(|inst| inst.writes.iter().any(|&(_, w)| w == val))
+        };
+        let vdst_val = |inst: &Inst| -> Option<Value> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            let Operand::Vector { reg, .. } = v.dst? else { return None };
+            inst.write(Reg::V(reg))
+        };
+        let plain_valu = |inst: &Inst| -> bool {
+            matches!(&inst.fields, Fields::Valu(v) if v.omod == 0 && !v.clamp && v.dpp.is_none() && v.sdwa.is_none())
+        };
+        let peel_mov = |mut val: Value| -> Value {
+            for _ in 0..4 {
+                let Some(def) = find_def(val) else { break };
+                if def.name() != "v_mov_b32" || !plain_valu(def) {
+                    break;
+                }
+                let Fields::Valu(v) = &def.fields else { break };
+                if v.abs != 0 || v.neg != 0 {
+                    break;
+                }
+                let next = match v.src.first().copied() {
+                    Some(Operand::Vector { reg, .. }) => def.read(Reg::V(reg)),
+                    Some(Operand::Scalar { code, .. }) => def.read(Reg::S(code)),
+                    _ => None,
+                };
+                match next {
+                    Some(n) => val = n,
+                    None => break,
+                }
+            }
+            val
+        };
+        let farg_of = |inst: &Inst, k: usize| -> Option<FArg> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            let op = *v.src.get(k)?;
+            let abs = (v.abs >> k) & 1 != 0;
+            let neg = (v.neg >> k) & 1 != 0;
+            match op {
+                Operand::Vector { reg, .. } => {
+                    Some(FArg::Val(peel_mov(inst.read(Reg::V(reg))?), abs, neg))
+                }
+                Operand::Scalar { code, .. } => {
+                    Some(FArg::Val(peel_mov(inst.read(Reg::S(code))?), abs, neg))
+                }
+                Operand::Const(c) => {
+                    let mut bits = match c {
+                        128 => 0u32,
+                        240 => 0.5f32.to_bits(),
+                        241 => (-0.5f32).to_bits(),
+                        242 => 1.0f32.to_bits(),
+                        243 => (-1.0f32).to_bits(),
+                        244 => 2.0f32.to_bits(),
+                        245 => (-2.0f32).to_bits(),
+                        246 => 4.0f32.to_bits(),
+                        247 => (-4.0f32).to_bits(),
+                        248 => (1.0f32 / std::f32::consts::TAU).to_bits(),
+                        _ => return None,
+                    };
+                    if abs {
+                        bits &= 0x7FFF_FFFF;
+                    }
+                    if neg {
+                        bits ^= 0x8000_0000;
+                    }
+                    Some(FArg::Bits(bits))
+                }
+                Operand::Literal(mut bits) => {
+                    if abs {
+                        bits &= 0x7FFF_FFFF;
+                    }
+                    if neg {
+                        bits ^= 0x8000_0000;
+                    }
+                    Some(FArg::Bits(bits))
+                }
+                _ => None,
+            }
+        };
+        let fma_args = |inst: &Inst| -> Option<(FArg, FArg, FArg)> {
+            if !plain_valu(inst) {
+                return None;
+            }
+            match inst.name() {
+                "v_fma_f32" => Some((farg_of(inst, 0)?, farg_of(inst, 1)?, farg_of(inst, 2)?)),
+                "v_fmac_f32" => {
+                    let Fields::Valu(v) = &inst.fields else { return None };
+                    let Operand::Vector { reg, .. } = v.dst? else { return None };
+                    let acc = peel_mov(inst.read(Reg::V(reg))?);
+                    Some((farg_of(inst, 0)?, farg_of(inst, 1)?, FArg::Val(acc, false, false)))
+                }
+                _ => None,
+            }
+        };
+        let unordered_pair_eq = |a: FArg, b: FArg, x: FArg, y: FArg| -> bool {
+            (a == x && b == y) || (a == y && b == x)
+        };
+
+        let Some(FArg::Val(q1_val, false, false)) = farg_of(fixup, 0) else {
+            return false;
+        };
+        let (Some(den), Some(num)) = (farg_of(fixup, 1), farg_of(fixup, 2)) else {
+            return false;
+        };
+
+        let Some(fmas) = find_def(q1_val) else { return false };
+        if fmas.name() != "v_div_fmas_f32" || !plain_valu(fmas) {
+            return false;
+        }
+        let (
+            Some(FArg::Val(rem_val, false, false)),
+            Some(FArg::Val(rcp_val, false, false)),
+            Some(FArg::Val(q0_val, false, false)),
+        ) = (farg_of(fmas, 0), farg_of(fmas, 1), farg_of(fmas, 2))
+        else {
+            return false;
+        };
+        let Some(vcc_val) = fmas.read(Reg::S(crate::ir::VCC)) else {
+            return false;
+        };
+        let Some(scale_den) = find_def(vcc_val) else {
+            return false;
+        };
+        if scale_den.name() != "v_div_scale_f32" || !plain_valu(scale_den) {
+            return false;
+        }
+        if farg_of(scale_den, 0) != Some(den)
+            || farg_of(scale_den, 1) != Some(den)
+            || farg_of(scale_den, 2) != Some(num)
+        {
+            return false;
+        }
+        let Some(den_s) = vdst_val(scale_den).map(peel_mov) else {
+            return false;
+        };
+
+        let Some(q0) = find_def(q0_val) else { return false };
+        if q0.name() != "v_mul_f32" || !plain_valu(q0) {
+            return false;
+        }
+        let (Some(m0), Some(m1)) = (farg_of(q0, 0), farg_of(q0, 1)) else {
+            return false;
+        };
+        let rcp_arg = FArg::Val(rcp_val, false, false);
+        let num_s = if m0 == rcp_arg {
+            let FArg::Val(v, false, false) = m1 else { return false };
+            v
+        } else if m1 == rcp_arg {
+            let FArg::Val(v, false, false) = m0 else { return false };
+            v
+        } else {
+            return false;
+        };
+        let Some(scale_num) = find_def(num_s) else { return false };
+        if scale_num.name() != "v_div_scale_f32" || !plain_valu(scale_num) {
+            return false;
+        }
+        if farg_of(scale_num, 0) != Some(num)
+            || farg_of(scale_num, 1) != Some(den)
+            || farg_of(scale_num, 2) != Some(num)
+        {
+            return false;
+        }
+
+        let Some(rem) = find_def(rem_val) else { return false };
+        let Some((r0, r1, r2)) = fma_args(rem) else { return false };
+        if r2 != FArg::Val(num_s, false, false) {
+            return false;
+        }
+        let den_s_arg = FArg::Val(den_s, false, false);
+        let q0_arg = FArg::Val(q0_val, false, false);
+        if !unordered_pair_eq(r0, r1, neg_arg(den_s_arg), q0_arg)
+            && !unordered_pair_eq(r0, r1, den_s_arg, neg_arg(q0_arg))
+        {
+            return false;
+        }
+
+        // Verify `rcp_val` is `v_rcp_f32(den_s)` with 0..=2 Newton-Raphson FMA steps.
+        let mut cur_rcp = rcp_val;
+        for _ in 0..=2 {
+            let Some(def) = find_def(cur_rcp) else { return false };
+            if def.name() == "v_rcp_f32"
+                && plain_valu(def)
+                && farg_of(def, 0) == Some(den_s_arg)
+            {
+                return true;
+            }
+            let Some((a, b, acc)) = fma_args(def) else { return false };
+            let FArg::Val(prev, false, false) = acc else { return false };
+            let prev_arg = FArg::Val(prev, false, false);
+            let err_val = if a == prev_arg {
+                let FArg::Val(v, false, false) = b else { return false };
+                v
+            } else if b == prev_arg {
+                let FArg::Val(v, false, false) = a else { return false };
+                v
+            } else {
+                return false;
+            };
+            let Some(err) = find_def(err_val) else { return false };
+            let Some((e0, e1, e2)) = fma_args(err) else { return false };
+            if e2 != FArg::Bits(1.0f32.to_bits()) {
+                return false;
+            }
+            if !unordered_pair_eq(e0, e1, neg_arg(den_s_arg), prev_arg)
+                && !unordered_pair_eq(e0, e1, den_s_arg, neg_arg(prev_arg))
+            {
+                return false;
+            }
+            cur_rcp = prev;
+        }
+        false
+    }
+
+    /// Truncate (unsigned) or sign-extend (signed) a 24-bit integer operand for `v_mul/mad_*24`.
+    fn trunc24(&mut self, a: V, signed: bool) -> V {
+        if let Some(k) = self.s.m.i32_k(a) {
+            let v = if signed {
+                (((k << 8) as i32) >> 8) as u32
+            } else {
+                k & 0x00FF_FFFF
+            };
+            return self.s.m.i32(v);
+        }
+        let c = self.cur;
+        if signed {
+            let sh = self.s.m.i32(8);
+            let t = self.s.m.bin(c, Bin::Shl, a, sh);
+            self.s.m.bin(c, Bin::AShr, t, sh)
+        } else {
+            let mask = self.s.m.i32(0x00FF_FFFF);
+            self.s.m.bin(c, Bin::And, a, mask)
+        }
+    }
+
+    /// Fast 0-4 op integer bit tests for constant `v_cmp_class_f32/f16` masks,
+    /// bit-exact across all IEEE-754 bit patterns (including sNaN, qNaN, denorms, ±0).
+    fn cmp_class_const(&mut self, x: V, f16: bool, raw_mask: u32) -> Option<V> {
+        let c = self.cur;
+        let m = raw_mask & 0x3FF;
+        let (sign_bit, abs_mask, inf, min_norm, quiet_bit) = if f16 {
+            (0x8000u32, 0x7FFFu32, 0x7C00u32, 0x0400u32, 0x0200u32)
+        } else {
+            (0x8000_0000u32, 0x7FFF_FFFFu32, 0x7F80_0000u32, 0x0080_0000u32, 0x0040_0000u32)
+        };
+        let emit_abs = |l: &mut Self| {
+            let km = l.s.m.i32(abs_mask);
+            l.s.m.bin(c, Bin::And, x, km)
+        };
+        // Direct fast forms (including the most common inverted predicates without trailing Xor).
+        match m {
+            0x000 => return Some(self.s.m.bool(false)),
+            0x3FF => return Some(self.s.m.bool(true)),
+            0x3FC => {
+                // !NaN: abs <= inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::IULE, a, ki));
+            }
+            0x1F8 => {
+                // finite (!Inf & !NaN): abs < inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::IULT, a, ki));
+            }
+            0x1FB => {
+                // !Inf: abs != inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::NE, a, ki));
+            }
+            0x39F => {
+                // !±0: abs != 0
+                let a = emit_abs(self);
+                let kz = self.s.m.i32(0);
+                return Some(self.s.m.cmp(c, pred::NE, a, kz));
+            }
+            _ => {}
+        }
+        let emit_pos = |l: &mut Self, mask: u32| -> Option<V> {
+            let abs = |l: &mut Self| {
+                let km = l.s.m.i32(abs_mask);
+                l.s.m.bin(c, Bin::And, x, km)
+            };
+            let range = |l: &mut Self, v: V, lo: u32, len: u32, inclusive: bool| {
+                let shifted = if lo == 0 {
+                    v
+                } else {
+                    let klo = l.s.m.i32(lo);
+                    l.s.m.bin(c, Bin::Sub, v, klo)
+                };
+                let klen = l.s.m.i32(len);
+                l.s.m
+                    .cmp(c, if inclusive { pred::IULE } else { pred::IULT }, shifted, klen)
+            };
+            Some(match mask {
+                0x003 => {
+                    // NaN: abs > inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::IUGT, a, ki)
+                }
+                0x002 => {
+                    // qNaN: abs >= (inf | quiet_bit)
+                    let a = abs(l);
+                    let kq = l.s.m.i32(inf | quiet_bit);
+                    l.s.m.cmp(c, pred::IUGE, a, kq)
+                }
+                0x001 => {
+                    // sNaN: abs in [inf + 1 .. inf + quiet_bit)
+                    let a = abs(l);
+                    range(l, a, inf + 1, quiet_bit - 1, false)
+                }
+                0x204 => {
+                    // ±Inf: abs == inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::EQ, a, ki)
+                }
+                0x207 => {
+                    // Inf | NaN: abs >= inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::IUGE, a, ki)
+                }
+                0x060 => {
+                    // ±0: abs == 0
+                    let a = abs(l);
+                    let kz = l.s.m.i32(0);
+                    l.s.m.cmp(c, pred::EQ, a, kz)
+                }
+                0x040 => {
+                    // +0: x == 0
+                    let kz = l.s.m.i32(0);
+                    l.s.m.cmp(c, pred::EQ, x, kz)
+                }
+                0x020 => {
+                    // -0: x == sign_bit
+                    let ks = l.s.m.i32(sign_bit);
+                    l.s.m.cmp(c, pred::EQ, x, ks)
+                }
+                0x200 => {
+                    // +Inf: x == inf
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::EQ, x, ki)
+                }
+                0x004 => {
+                    // -Inf: x == sign_bit | inf
+                    let ki = l.s.m.i32(sign_bit | inf);
+                    l.s.m.cmp(c, pred::EQ, x, ki)
+                }
+                0x108 => {
+                    // ±Normal: abs in [min_norm .. inf)
+                    let a = abs(l);
+                    range(l, a, min_norm, inf - min_norm, false)
+                }
+                0x090 => {
+                    // ±Denorm: abs in [1 .. min_norm)
+                    let a = abs(l);
+                    range(l, a, 1, min_norm - 1, false)
+                }
+                0x0F0 => {
+                    // ±0 | ±Denorm: abs < min_norm
+                    let a = abs(l);
+                    let km = l.s.m.i32(min_norm);
+                    l.s.m.cmp(c, pred::IULT, a, km)
+                }
+                0x30C => {
+                    // ±Normal | ±Inf: abs in [min_norm ..= inf]
+                    let a = abs(l);
+                    range(l, a, min_norm, inf - min_norm, true)
+                }
+                0x1C0 => range(l, x, 0, inf, false), // +0 | +Denorm | +Normal
+                0x3C0 => range(l, x, 0, inf, true),  // +0 | +Denorm | +Normal | +Inf
+                0x180 => range(l, x, 1, inf - 1, false), // +Denorm | +Normal
+                0x380 => range(l, x, 1, inf, false), // +Denorm | +Normal | +Inf
+                0x100 => range(l, x, min_norm, inf - min_norm, false), // +Normal
+                0x080 => range(l, x, 1, min_norm - 1, false), // +Denorm
+                0x0C0 => range(l, x, 0, min_norm, false), // +0 | +Denorm
+                0x038 => range(l, x, sign_bit, inf, false), // -0 | -Denorm | -Normal
+                0x03C => range(l, x, sign_bit, inf, true),  // -0 | -Denorm | -Normal | -Inf
+                0x018 => range(l, x, sign_bit + 1, inf - 1, false), // -Denorm | -Normal
+                0x01C => range(l, x, sign_bit + 1, inf, false), // -Denorm | -Normal | -Inf
+                0x008 => range(l, x, sign_bit | min_norm, inf - min_norm, false), // -Normal
+                0x010 => range(l, x, sign_bit + 1, min_norm - 1, false), // -Denorm
+                0x030 => range(l, x, sign_bit, min_norm, false), // -0 | -Denorm
+                _ => return None,
+            })
+        };
+        if let Some(r) = emit_pos(self, m) {
+            return Some(r);
+        }
+        if let Some(inv) = emit_pos(self, 0x3FF ^ m) {
+            let yes = self.s.m.bool(true);
+            return Some(self.s.m.bin(c, Bin::Xor, inv, yes));
+        }
+        None
+    }
+
     fn integer(&mut self, inst: &Inst, name: &'static str) -> Result<V, Why> {
         let c = self.cur;
         let s = |l: &mut Self, k| l.src(inst, k);
@@ -12388,24 +12863,14 @@ impl<'a> Lower<'a> {
             }
             "v_mul_u32_u24" | "v_mul_i32_i24" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
-                let (sh, op) = (
-                    k(self, 8),
-                    if name == "v_mul_i32_i24" {
-                        Bin::AShr
-                    } else {
-                        Bin::LShr
-                    },
-                );
-                let a = self.s.m.bin(c, Bin::Shl, a, sh);
-                let a = self.s.m.bin(c, op, a, sh);
-                let b = self.s.m.bin(c, Bin::Shl, b, sh);
-                let b = self.s.m.bin(c, op, b, sh);
+                let signed = name == "v_mul_i32_i24";
+                let a = self.trunc24(a, signed);
+                let b = self.trunc24(b, signed);
                 self.s.m.bin(c, Bin::Mul, a, b)
             }
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
-                let w = m31(self, w);
-                self.bfe(a, off, w, name == "v_bfe_i32")
+                self.bfe_op(a, off, w, name == "v_bfe_i32")
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
@@ -12465,18 +12930,9 @@ impl<'a> Lower<'a> {
             }
             "v_mad_u32_u24" | "v_mad_i32_i24" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
-                let (sh, op) = (
-                    k(self, 8),
-                    if name == "v_mad_i32_i24" {
-                        Bin::AShr
-                    } else {
-                        Bin::LShr
-                    },
-                );
-                let a = self.s.m.bin(c, Bin::Shl, a, sh);
-                let a = self.s.m.bin(c, op, a, sh);
-                let b = self.s.m.bin(c, Bin::Shl, b, sh);
-                let b = self.s.m.bin(c, op, b, sh);
+                let signed = name == "v_mad_i32_i24";
+                let a = self.trunc24(a, signed);
+                let b = self.trunc24(b, signed);
                 let m = self.s.m.bin(c, Bin::Mul, a, b);
                 self.s.m.bin(c, Bin::Add, m, d)
             }
@@ -12709,6 +13165,13 @@ impl<'a> Lower<'a> {
             let infinity = self.s.m.i32(if f16 { 0x7c00 } else { 0x7f80_0000 });
             let bits = self.s.m.bin(c, Bin::And, x, magnitude);
             return self.s.m.cmp(c, predicate, bits, infinity);
+        }
+        // Other constant masks: a few integer tests on the bits, exact for every
+        // encoding (larpcity#5519); the classifier below only for the rest.
+        if let Some(k) = self.s.m.i32_k(mask)
+            && let Some(fast) = self.cmp_class_const(x, f16, k)
+        {
+            return fast;
         }
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
@@ -15724,4 +16187,120 @@ fn magnitude_predicates_select_the_guest_classes() {
         }
     }
     assert!(magnitude_class_predicate(1).is_none());
+}
+
+#[cfg(test)]
+mod cmp_class_tests {
+    fn ref_cmp_class(x: u32, f16: bool, mask: u32) -> bool {
+        let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
+            (10, 15, 0x1F, 0x03FF, 0x0200)
+        } else {
+            (23, 31, 0xFF, 0x7F_FFFF, 0x40_0000)
+        };
+        let e = (x >> exp_sh) & exp_mask;
+        let m = x & mant_mask;
+        let neg = (x >> sign_sh) & 1 != 0;
+        let class = if e == exp_mask && m != 0 {
+            if x & quiet_bit != 0 { 1 } else { 0 }
+        } else {
+            let pos = if e == exp_mask {
+                9
+            } else if e == 0 {
+                if m == 0 { 6 } else { 7 }
+            } else {
+                8
+            };
+            if neg { 11 - pos } else { pos }
+        };
+        ((mask >> class) & 1) != 0
+    }
+
+    fn fast_cmp_class_model(x: u32, f16: bool, raw_mask: u32) -> Option<bool> {
+        let m = raw_mask & 0x3FF;
+        let (sign_bit, abs_mask, inf, min_norm, quiet_bit) = if f16 {
+            (0x8000u32, 0x7FFFu32, 0x7C00u32, 0x0400u32, 0x0200u32)
+        } else {
+            (0x8000_0000u32, 0x7FFF_FFFFu32, 0x7F80_0000u32, 0x0080_0000u32, 0x0040_0000u32)
+        };
+        let a = x & abs_mask;
+        match m {
+            0x000 => return Some(false),
+            0x3FF => return Some(true),
+            0x3FC => return Some(a <= inf),
+            0x1F8 => return Some(a < inf),
+            0x1FB => return Some(a != inf),
+            0x39F => return Some(a != 0),
+            _ => {}
+        }
+        let pos = |mask: u32| -> Option<bool> {
+            Some(match mask {
+                0x003 => a > inf,
+                0x002 => a >= (inf | quiet_bit),
+                0x001 => a.wrapping_sub(inf + 1) < quiet_bit - 1,
+                0x204 => a == inf,
+                0x207 => a >= inf,
+                0x060 => a == 0,
+                0x040 => x == 0,
+                0x020 => x == sign_bit,
+                0x200 => x == inf,
+                0x004 => x == (sign_bit | inf),
+                0x108 => a.wrapping_sub(min_norm) < inf - min_norm,
+                0x090 => a.wrapping_sub(1) < min_norm - 1,
+                0x0F0 => a < min_norm,
+                0x30C => a.wrapping_sub(min_norm) <= inf - min_norm,
+                0x1C0 => x < inf,
+                0x3C0 => x <= inf,
+                0x180 => x.wrapping_sub(1) < inf - 1,
+                0x380 => x.wrapping_sub(1) < inf,
+                0x100 => x.wrapping_sub(min_norm) < inf - min_norm,
+                0x080 => x.wrapping_sub(1) < min_norm - 1,
+                0x0C0 => x < min_norm,
+                0x038 => x.wrapping_sub(sign_bit) < inf,
+                0x03C => x.wrapping_sub(sign_bit) <= inf,
+                0x018 => x.wrapping_sub(sign_bit + 1) < inf - 1,
+                0x01C => x.wrapping_sub(sign_bit + 1) < inf,
+                0x008 => x.wrapping_sub(sign_bit | min_norm) < inf - min_norm,
+                0x010 => x.wrapping_sub(sign_bit + 1) < min_norm - 1,
+                0x030 => x.wrapping_sub(sign_bit) < min_norm,
+                _ => return None,
+            })
+        };
+        pos(m).or_else(|| pos(0x3FF ^ m).map(|r| !r))
+    }
+
+    #[test]
+    fn cmp_class_const_fast_paths_match_reference_exhaustively() {
+        let mut fast_masks = 0usize;
+        for m in 0..=0x3FFu32 {
+            if fast_cmp_class_model(0, true, m).is_none() {
+                continue;
+            }
+            fast_masks += 1;
+            // All 65,536 f16 bit patterns
+            for bits in 0..=0xFFFFu32 {
+                assert_eq!(
+                    fast_cmp_class_model(bits, true, m),
+                    Some(ref_cmp_class(bits, true, m)),
+                    "f16 mismatch for mask={m:#05x} bits={bits:#06x}"
+                );
+            }
+            // Boundary & representative f32 bit patterns
+            let f32_cases = [
+                0x0000_0000, 0x0000_0001, 0x0040_0000, 0x007F_FFFF,
+                0x0080_0000, 0x3F80_0000, 0x7F7F_FFFF, 0x7F80_0000,
+                0x7F80_0001, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF,
+                0x8000_0000, 0x8000_0001, 0x8040_0000, 0x807F_FFFF,
+                0x8080_0000, 0xBF80_0000, 0xFF7F_FFFF, 0xFF80_0000,
+                0xFF80_0001, 0xFFBF_FFFF, 0xFFC0_0000, 0xFFFF_FFFF,
+            ];
+            for bits in f32_cases {
+                assert_eq!(
+                    fast_cmp_class_model(bits, false, m),
+                    Some(ref_cmp_class(bits, false, m)),
+                    "f32 mismatch for mask={m:#05x} bits={bits:#010x}"
+                );
+            }
+        }
+        assert!(fast_masks >= 56, "expected >= 56 fast masks, got {fast_masks}");
+    }
 }

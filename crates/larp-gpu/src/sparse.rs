@@ -297,7 +297,7 @@ impl Sparse {
         // tiled resources already takes.
         if class == Class::Geometry
             && crate::perf_flags::geometry_whole()
-            && host.adapter_memory() >= crate::perf_flags::GEOMETRY_WHOLE_VRAM
+            && crate::perf_flags::geometry_whole_fits(host.adapter_memory())
         {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -660,6 +660,19 @@ pub(crate) fn counts(class: Class) -> Counts {
 #[cfg(test)]
 mod span_tests {
     use super::{round_up_to_chunk, span_chunks};
+
+    #[test]
+    fn geometry_whole_takes_16_gb_cards_with_what_the_os_keeps_and_not_12_gb() {
+        use crate::perf_flags::geometry_whole_fits;
+        assert!(!geometry_whole_fits(0));
+        assert!(!geometry_whole_fits(8 << 30));
+        assert!(!geometry_whole_fits(12 << 30));
+        assert!(!geometry_whole_fits((14 << 30) - 1));
+        assert!(geometry_whole_fits(14 << 30));
+        assert!(geometry_whole_fits(16_064 << 20));
+        assert!(geometry_whole_fits(16_337 << 20));
+        assert!(geometry_whole_fits(24 << 30));
+    }
 
     #[test]
     fn rounds_nonempty_width_without_overflow() {

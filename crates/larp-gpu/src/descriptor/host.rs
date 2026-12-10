@@ -250,6 +250,19 @@ fn view_elements(view: &View) -> Option<(u32, bool, u32)> {
 /// device-removed reports: a shader indexing a heap past its end faults.
 static GPU_RANGES: Mutex<Vec<(u64, u64, u64, bool)>> = Mutex::new(Vec::new());
 
+/// Whether host GPU address `va` names a slot of one of the host descriptor heaps.
+pub(crate) fn inside_heap(va: u64) -> bool {
+    let ranges = GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    ranges.iter().any(|&(start, bytes, _, _)| va >= start && va < start + bytes)
+}
+
+/// The last slot of the host's view heap, kept null: what a table handle that names
+/// no slot of any heap is bound as. `None` before a view heap is made.
+pub(crate) fn null_table() -> Option<u64> {
+    let ranges = GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    ranges.iter().find(|r| !r.3).map(|&(start, bytes, step, _)| start + bytes - step)
+}
+
 /// For device-removed reports: where host GPU address `va` lies against
 /// the host descriptor heaps.
 pub(crate) fn near_heaps(va: u64) -> String {
@@ -1713,6 +1726,23 @@ impl HostHeap {
         self.mirror_by(index, handle, if for_draw { By::Draw } else { By::Write })
     }
 
+    /// Lock-free fast path for sampler slots: once a sampler slot has been made
+    /// from the record currently at `handle`, skips acquiring the stripe mutex
+    /// and looking up `view_at`. Falls back to [`HostHeap::mirror`] on miss.
+    #[inline]
+    pub(crate) fn mirror_sampler_fast(&self, index: u32, handle: u64) {
+        if self.sampler && index < self.count {
+            let [tag, i, generation] = super::read_record::<3>(handle);
+            if tag == VIEW_TAG {
+                let key = u64::from(generation) << 32 | u64::from(i);
+                if key != 0 && self.made[index as usize].load(std::sync::atomic::Ordering::Acquire) == key {
+                    return;
+                }
+            }
+        }
+        let _ = self.mirror(index, handle, true);
+    }
+
     /// Makes host slot `index` from the record the title has at `handle`
     /// if it changed since, and returns the view recorded there. Buffer
     /// views are made only for draws ([`By::Draw`]), which also copy their
@@ -1975,7 +2005,9 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
-            self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
+            if !self.sampler {
+                self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
+            }
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -2020,7 +2052,11 @@ impl HostHeap {
             } else if !self.sampler && sampler_in_views(&view, "a title slot mirrored") {
                 None
             } else {
-                make(&view, self.cpu(index))
+                let res = make(&view, self.cpu(index));
+                if self.sampler {
+                    self.made[index as usize].store(key, std::sync::atomic::Ordering::Release);
+                }
+                res
             };
             let mut skip_keep_none = false;
             if kept.is_none() && !self.sampler {
