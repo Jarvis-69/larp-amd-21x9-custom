@@ -154,6 +154,21 @@ pub(crate) fn rt_fast_trace() -> bool {
     )
 }
 
+/// The title's distant-window emissive cull (`a1f6cdf8874960a9`) is followed
+/// by a global barrier, so the window list and draw arguments it writes are
+/// visible to later work on its queue (larpcity#5243, against the windows of
+/// closed interiors flickering at night, larpcity#3622).
+/// `LARP_WINDOW_CULL_ORDER=0`: no barrier, as before.
+#[inline]
+pub(crate) fn window_cull_order() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_WINDOW_CULL_ORDER",
+        "the distant-window emissive cull's writes ordered before later work (larpcity#5243)",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
