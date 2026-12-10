@@ -125,6 +125,21 @@ pub(crate) fn keep_shader_resource() -> bool {
     )
 }
 
+/// The twins of depth textures the title also writes as unordered access
+/// are made with enhanced barriers, and the title's barriers on them become
+/// barriers on the twins alone instead of global ones (larpcity#5501).
+/// `LARP_SCOPED_TWIN_BARRIERS=0`: legacy twins and global barriers, as
+/// before.
+#[inline]
+pub(crate) fn scoped_twin_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_SCOPED_TWIN_BARRIERS",
+        "depth twins ordered by their own barriers, not global ones (larpcity#5501)",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

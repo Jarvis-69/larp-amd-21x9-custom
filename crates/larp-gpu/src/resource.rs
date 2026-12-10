@@ -505,7 +505,9 @@ fn twin_texture(
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
     };
-    let device10 = host.device10();
+    // (`LARP_SCOPED_TWIN_BARRIERS=0`: legacy twins, ordered by global
+    // barriers, as before larpcity#5501.)
+    let device10 = host.device10().filter(|_| crate::perf_flags::scoped_twin_barriers());
     let enhanced = device10.is_some();
     let make_twin_res = |desc: &ResourceDesc| -> windows::core::Result<Option<ID3D12Resource>> {
         let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Texture);
