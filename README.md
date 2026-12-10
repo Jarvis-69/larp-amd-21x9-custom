@@ -165,8 +165,6 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 |---|---|---|---|
 | Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | quality: 0.67, about 2288x960, the console's scale | Finer picture |
 | FSR sharpening (`upscaler_sharpening`) | off | 0.7 | Sharper picture |
-| Depth of field (`depth_of_field`) | on | off | The whole picture stays sharp, with no blur in the foreground or far away |
-| Film grain (`film_grain`) | on | off | Picture without grain (experimental setting) |
 
 **Less sharp or less detailed than larp-amd, for FPS**
 
@@ -174,7 +172,6 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 |---|---|---|
 | Game anti-aliasing under FSR (`game_taa`, in `options.ini`) | off: sharper picture | kept: less shimmering, slightly softer picture |
 | Local light shadows (`local_shadow_quality`) | high | low |
-| Ray-traced dynamic shadows (`rt_dynamic_shadows`) | on | off |
 | Shadows of transparent surfaces (`shadow_alpha_shadow_quality`) | medium | low |
 | Tinted shadows of transparent surfaces (`shadow_alpha_tinted_shadows`) | on | off |
 | Grass shadows (`shadow_grass_shadows`) | medium | low |
@@ -204,7 +201,7 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 | Window (`borderless`) | as it is | borderless fullscreen |
 | Vignette (`vignette`) | darkened corners and edges of the picture | off: normal brightness up to the edges |
 
-Four settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off), terrain shadows (0) and textures at speed (`texture_speed_drop = on`: lowered while the camera moves fast, as on the console). All the others stay at `default`, as in larp-amd: sun shadows, object and texture distances, texture upgrades per frame, impostors, anisotropic filtering, reflections, motion blur (on, as on the console, since test 10), lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
+Four settings are written at the console's value, so they make no difference: sun screen-space shadows (0), long shadows (off), terrain shadows (0) and textures at speed (`texture_speed_drop = on`: lowered while the camera moves fast, as on the console). All the others stay at `default`, as in larp-amd: ray-traced dynamic shadows (on, as on the console), depth of field and film grain (drawn as on the console), sun shadows, object and texture distances, texture upgrades per frame, impostors, anisotropic filtering, reflections, motion blur (on, as on the console, since test 10), lens flares (`lens_flares`), water, global illumination, tree quality, and so on.
 <!-- reglages:fin -->
 
 ## Install
