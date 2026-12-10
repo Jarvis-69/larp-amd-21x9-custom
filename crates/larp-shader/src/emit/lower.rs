@@ -9768,9 +9768,34 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let zero = self.s.m.i32(0);
         let (in_heap, slot, offset) = self.in_heap(entry);
-        let at = self.s.m.select(c, in_heap, offset, zero);
-        // (The host keeps a table's constants below `CONSTANTS_REACH`.)
-        self.s.bounded.insert(at);
+        // (The host keeps a table's constants below `CONSTANTS_REACH`, so
+        // a bound there changes nothing.)
+        let at = if self.s.threads.is_some() {
+            // Compute programs: `min(word's low 28 bits or 0,
+            // CONSTANTS_REACH / 16) << 4`, the byte bounded where it is made
+            // (`Shader::bounded`) and a visible multiple of 16, so
+            // dxil-spirv reads each row with one 16-byte load. Bounded after
+            // the shift, the sum `at + row` hides its alignment and every
+            // row splits into four dword loads (RADV, 50 compute programs:
+            // SGPR spills -4%; the ray-tracing resolve -6% instructions).
+            // In pixel programs the 16-byte rows spill more (+5%, 765
+            // programs) for no fewer instructions, so they keep a bound on
+            // the byte at each use, as on a shift (`Shader::shifts`).
+            let low = self.s.m.i32(0x0fff_ffff);
+            let units = self.s.m.bin(c, Bin::And, entry, low);
+            let units = self.s.m.select(c, in_heap, units, zero);
+            let last = self.s.m.i32((super::shader::CONSTANTS_REACH >> 4) as u32);
+            let i32t = self.s.t.i32;
+            let units = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[units, last]);
+            let four = self.s.m.i32(4);
+            let at = self.s.m.bin(c, Bin::Shl, units, four);
+            self.s.bounded.insert(at);
+            at
+        } else {
+            let at = self.s.m.select(c, in_heap, offset, zero);
+            self.s.shifts.insert(at);
+            at
+        };
         let h = self.s.heap_handle(c, slot, false, per_lane, (11, 0));
         if let Source::Loaded { load, first } = src {
             self.constants.insert((c, *load, *first), (h, at));
