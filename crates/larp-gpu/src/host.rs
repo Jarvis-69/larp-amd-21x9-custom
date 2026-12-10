@@ -16071,7 +16071,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                crate::xefg::before_present();
+                crate::xefg::before_present(&self.queues[crate::queues::GRAPHICS]);
                 presented(p.swap_chain.Present(0, present_flags()));
                 crate::xefg::after_present();
                 if flown != 0 {
