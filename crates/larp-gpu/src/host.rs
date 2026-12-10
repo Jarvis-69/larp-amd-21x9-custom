@@ -3245,6 +3245,12 @@ fn plane_pass() -> Option<&'static PlanePass> {
     .as_ref()
 }
 
+/// `D3DCompile`'s first flags for every shader of ours (this compile, the
+/// indirect-argument clamp, the ray-tracing structures' helpers, the card
+/// compare and fetch): the compiler's highest optimization level, as
+/// larpcity#5476 compiles the ray-tracing ones (level 1 when 0 is given).
+pub(crate) const FXC_FLAGS: u32 = windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3;
+
 /// Compiles function `entry` of `source` for `target` with the system's
 /// compiler, as the indirect-argument clamp is (`crate::indirect`).
 pub(crate) fn compile(
@@ -3266,7 +3272,7 @@ pub(crate) fn compile(
             None,
             entry,
             target,
-            0,
+            FXC_FLAGS,
             0,
             &mut code,
             Some(&mut errors),
@@ -8816,7 +8822,7 @@ impl Host {
                 None,
                 windows::core::s!("main"),
                 windows::core::s!("cs_5_1"),
-                0,
+                FXC_FLAGS,
                 0,
                 &mut code,
                 Some(&mut errors),
@@ -8886,7 +8892,7 @@ impl Host {
                     None,
                     windows::core::s!("main"),
                     windows::core::s!("cs_5_1"),
-                    0,
+                    FXC_FLAGS,
                     0,
                     &mut code,
                     None,
