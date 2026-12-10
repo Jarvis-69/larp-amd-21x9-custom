@@ -253,6 +253,18 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
                 (LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync))
             }
         }
+        // As before larpcity#5502 (`LARP_KEEP_SHADER_RESOURCE=0`): a read
+        // layout that holds the layer's copies too, with no compression kept.
+        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ
+            if !crate::perf_flags::keep_shader_resource() =>
+        {
+            let layout = if layout == LAYOUT_SHADER_RESOURCE { LAYOUT_GENERIC_READ } else { layout };
+            if access != ACCESS_NO_ACCESS && access & ACCESS_SHADER_RESOURCE != 0 {
+                (layout, access | ACCESS_COPY_SOURCE, with_copy(sync))
+            } else {
+                (layout, access, sync)
+            }
+        }
         _ => (layout, access, sync),
     }
 }

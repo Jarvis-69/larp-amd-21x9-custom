@@ -110,6 +110,21 @@ pub(crate) fn geometry_whole_fits(dedicated: u64) -> bool {
     dedicated >= GEOMETRY_WHOLE_VRAM
 }
 
+/// Textures the title reads with shaders keep its SHADER_RESOURCE layout on
+/// the host, so the card keeps them compressed (DCC, HTILE); the layer's
+/// few copies of such a texture bracket it to COPY_SOURCE and back
+/// (larpcity#5502). `LARP_KEEP_SHADER_RESOURCE=0`: GENERIC_READ with
+/// COPY_SOURCE access, as before.
+#[inline]
+pub(crate) fn keep_shader_resource() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_KEEP_SHADER_RESOURCE",
+        "textures shaders read keep their layout and compression (larpcity#5502)",
+    )
+}
+
 #[inline]
 pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
