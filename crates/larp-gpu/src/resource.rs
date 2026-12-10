@@ -355,8 +355,10 @@ pub(crate) fn depth_and_unordered(this: This) -> bool {
 /// same size and format family instead, and one is copied into the other
 /// where the title's barriers take the depth texture into the unordered
 /// access layout and out of it (`crate::barriers`, `HostList::twin_in`,
-/// `twin_out`). Its textures are the layer's own: they rest in the
-/// unordered access state, and each copy brackets them in its list.
+/// `twin_out`). Its textures are the layer's own: they rest in
+/// `LAYOUT_UNORDERED_ACCESS` (via `CreateCommittedResource3` when
+/// `ID3D12Device10` is available, or legacy `UNORDERED_ACCESS` otherwise),
+/// and each copy brackets them in its list.
 /// A depth texture with a stencil plane gets a twin for each plane (
 /// the title's tiled lighting writes each pixel's material class into
 /// the depth plane and masks into the stencil plane, then draws each class
@@ -378,6 +380,11 @@ pub(crate) struct Twin {
     /// the bits of a 24-bit depth plane, so the two are not copied: a pass
     /// draws the twin into the plane.
     pub(crate) plane: Option<std::sync::Arc<HostTexture>>,
+    /// True iff `colour` (and `plane`, when present) were created via
+    /// `ID3D12Device10::CreateCommittedResource3(LAYOUT_UNORDERED_ACCESS)` and
+    /// must therefore use purely Enhanced Texture barriers instead of legacy
+    /// `ResourceBarrier`.
+    pub(crate) enhanced: bool,
     /// Diagnostics: `colour` and `plane` were handed out for an unordered
     /// access view or an unordered access barrier ([`twin_resource`],
     /// [`twin_plane_resource`]) since they were made: what shaders write a
@@ -385,6 +392,20 @@ pub(crate) struct Twin {
     /// their depth texture that nothing ever asked for.
     #[cfg(feature = "diagnostics")]
     asked: [std::sync::atomic::AtomicBool; 2],
+}
+
+impl Twin {
+    /// Marks this twin's colour (and optional plane) textures as referenced by
+    /// a UAV barrier for diagnostics census reporting.
+    pub(crate) fn note_uav(&self) {
+        #[cfg(feature = "diagnostics")]
+        {
+            self.asked[0].store(true, std::sync::atomic::Ordering::Relaxed);
+            if self.plane.is_some() {
+                self.asked[1].store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 impl Drop for Twin {
@@ -484,25 +505,70 @@ fn twin_texture(
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
     };
-    let mut texture: Option<ID3D12Resource> = None;
-    // SAFETY: the description has the host layout, as in `host_texture`;
-    // the out pointer is ours.
-    let made = { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Texture); unsafe {
-        host.device.CreateCommittedResource(
-            &heap,
-            D3D12_HEAP_FLAG_NONE,
-            (&raw const d).cast(),
-            D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32),
-            None,
-            &mut texture,
-        )
-    } };
-    if let Err(e) = made {
-        tracing::warn!(error = %e, desc = ?d, "no colour twin for a depth texture");
-    }
-    let Some(texture) = texture else {
-        TWINS[1].fetch_add(1, Relaxed);
-        return None;
+    // (`LARP_SCOPED_TWIN_BARRIERS=0`: legacy twins, ordered by global
+    // barriers, as before larpcity#5501.)
+    let device10 = host.device10().filter(|_| crate::perf_flags::scoped_twin_barriers());
+    let enhanced = device10.is_some();
+    let make_twin_res = |desc: &ResourceDesc| -> windows::core::Result<Option<ID3D12Resource>> {
+        let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Texture);
+        let mut texture: Option<ID3D12Resource> = None;
+        if let Some(device10) = device10 {
+            // SAFETY: `ResourceDesc` matches `D3D12_RESOURCE_DESC`'s layout (as in `host_texture`).
+            let plain = unsafe { std::ptr::from_ref(desc).cast::<D3D12_RESOURCE_DESC>().read() };
+            let desc1 = D3D12_RESOURCE_DESC1 {
+                Dimension: plain.Dimension,
+                Alignment: plain.Alignment,
+                Width: plain.Width,
+                Height: plain.Height,
+                DepthOrArraySize: plain.DepthOrArraySize,
+                MipLevels: plain.MipLevels,
+                Format: plain.Format,
+                SampleDesc: plain.SampleDesc,
+                Layout: plain.Layout,
+                Flags: plain.Flags,
+                SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
+            };
+            // SAFETY: enhanced-barrier texture created directly in LAYOUT_UNORDERED_ACCESS
+            // so `barriers.rs`, `twin_copy`, and `twin_out` use purely Enhanced Texture barriers.
+            unsafe {
+                device10.CreateCommittedResource3(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc1,
+                    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+                    None,
+                    None,
+                    None,
+                    &mut texture,
+                )?;
+            }
+            return Ok(texture);
+        }
+        // SAFETY: the description has the host layout, as in `host_texture`;
+        // the out pointer is ours.
+        unsafe {
+            host.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                std::ptr::from_ref(desc).cast(),
+                D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32),
+                None,
+                &mut texture,
+            )?;
+        }
+        Ok(texture)
+    };
+    let texture = match make_twin_res(&d) {
+        Ok(Some(texture)) => texture,
+        Ok(None) => {
+            TWINS[1].fetch_add(1, Relaxed);
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, desc = ?d, "no colour twin for a depth texture");
+            TWINS[1].fetch_add(1, Relaxed);
+            return None;
+        }
     };
     crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
     crate::host::name(&texture, || {
@@ -547,21 +613,13 @@ fn twin_texture(
         } else {
             39
         };
-        let mut texture: Option<ID3D12Resource> = None;
-        // SAFETY: as for the first twin.
-        let made = { let _vt = crate::vramtrace::scope(crate::vramtrace::Site::Texture); unsafe {
-            host.device.CreateCommittedResource(
-                &heap,
-                D3D12_HEAP_FLAG_NONE,
-                (&raw const d).cast(),
-                D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32),
-                None,
-                &mut texture,
-            )
-        } };
-        if let Err(e) = made {
-            tracing::warn!(error = %e, desc = ?d, "no twin for a depth plane");
-        }
+        let texture = match make_twin_res(&d) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %e, desc = ?d, "no twin for a depth plane");
+                None
+            }
+        };
         texture.map(|texture| {
             crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
             crate::host::name(&texture, || {
@@ -577,6 +635,7 @@ fn twin_texture(
         colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)),
         through,
         plane,
+        enhanced,
         #[cfg(feature = "diagnostics")]
         asked: Default::default(),
     }))
