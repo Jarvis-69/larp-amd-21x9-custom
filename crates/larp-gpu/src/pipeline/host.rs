@@ -731,9 +731,10 @@ impl HostPipeline {
                             Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                                 ShaderRegister: u32::from(slot),
                                 RegisterSpace: ROOT_CBV_SPACE,
-                                // Volatile for the reason above: a write through a UAV can
-                                // land between the set and the draw (Copilot, #787).
-                                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                                // Volatile for the reason above (a write through a UAV can
+                                // land between the set and the draw, Copilot, #787), except
+                                // the layer's own read-only strides and shifts (larpcity#5497).
+                                Flags: root_descriptor_flags(kind, slot),
                             },
                         },
                         ShaderVisibility: visibility,
@@ -1268,6 +1269,37 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
 }
 
+/// Root-descriptor flags for a non-tabled root parameter:
+/// - Provably read-only layer metadata root SRVs (`SLOT_STRIDES`, `SLOT_SHIFTS`)
+///   use `DATA_STATIC_WHILE_SET_AT_EXECUTE` (their entries cannot mutate while an
+///   executing command list reads them without racing the descriptor heap itself),
+///   letting drivers (notably AMD `amdxc64`) cache metadata loads in scalar cache
+///   without volatile coherence overhead.
+/// - Title root CBVs (`D3D12_ROOT_PARAMETER_TYPE_CBV`) stay `DATA_VOLATILE`
+///   because 256B-aligned title CBVs can bind GPU-owned `shadow.buffer` memory
+///   written by compute/copies while graphics root CBVs stay bound across `Sent`
+///   deduplication.
+/// - `SLOT_MEMORY` stays `DATA_VOLATILE` because `memory.rs` mutates the shared
+///   CPU-mapped directory buffer concurrently while earlier lists run.
+/// - Title root SRVs, ray-tracing TLAS SRVs (`SLOT_RTAS + k`), and all UAVs
+///   stay `DATA_VOLATILE`.
+fn root_descriptor_flags(
+    kind: D3D12_ROOT_PARAMETER_TYPE,
+    slot: u8,
+) -> D3D12_ROOT_DESCRIPTOR_FLAGS {
+    match kind {
+        D3D12_ROOT_PARAMETER_TYPE_SRV
+            if matches!(
+                slot,
+                larp_shader::emit::SLOT_STRIDES | larp_shader::emit::SLOT_SHIFTS
+            ) =>
+        {
+            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+        }
+        _ => D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+    }
+}
+
 fn user_data_param(dwords: u32, visibility: D3D12_SHADER_VISIBILITY) -> D3D12_ROOT_PARAMETER1 {
     D3D12_ROOT_PARAMETER1 {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -1450,6 +1482,96 @@ fn root_signature(
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
         Ok((device.CreateRootSignature(0, bytes)?, bytes.to_vec()))
+    }
+}
+
+/// larpcity#5497's test (upstream keeps it in `host/tests.rs`).
+#[cfg(test)]
+mod root_descriptor_flags_tests {
+    #[test]
+    fn root_descriptor_flags_marks_only_read_only_layer_srvs_static_and_serializes() {
+        use windows::Win32::Graphics::Direct3D12::*;
+
+        // Provably read-only layer root SRVs (`SLOT_STRIDES`, `SLOT_SHIFTS`) get
+        // DATA_STATIC_WHILE_SET_AT_EXECUTE.
+        for slot in [larp_shader::emit::SLOT_STRIDES, larp_shader::emit::SLOT_SHIFTS] {
+            assert_eq!(
+                super::root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_SRV, slot),
+                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+            );
+        }
+        // Title root CBVs stay DATA_VOLATILE.
+        for slot in [0u8, 1, 7, 15] {
+            assert_eq!(
+                super::root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_CBV, slot),
+                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+            );
+        }
+        // `SLOT_MEMORY`, title root SRVs and RTAS root SRVs stay DATA_VOLATILE.
+        for slot in [
+            0u8,
+            3,
+            larp_shader::emit::SLOT_MEMORY,
+            larp_shader::emit::sites::SLOT_RTAS,
+            larp_shader::emit::sites::SLOT_RTAS + 1,
+        ] {
+            assert_eq!(
+                super::root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_SRV, slot),
+                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+            );
+        }
+        // All UAVs stay DATA_VOLATILE, even on the strides' or shifts' slot numbers.
+        for slot in [
+            0u8,
+            larp_shader::emit::SLOT_STRIDES,
+            larp_shader::emit::SLOT_SHIFTS,
+            larp_shader::emit::SLOT_FAULTS,
+            larp_shader::emit::sites::SLOT_RT_COUNTS,
+            crate::rt::SLOT_POOL,
+        ] {
+            assert_eq!(
+                super::root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_UAV, slot),
+                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+            );
+        }
+
+        // D3D12SerializeVersionedRootSignature accepts a root signature mixing them.
+        let params = [
+            (D3D12_ROOT_PARAMETER_TYPE_CBV, 0u8),
+            (D3D12_ROOT_PARAMETER_TYPE_SRV, larp_shader::emit::SLOT_STRIDES),
+            (D3D12_ROOT_PARAMETER_TYPE_SRV, larp_shader::emit::SLOT_SHIFTS),
+            (D3D12_ROOT_PARAMETER_TYPE_SRV, larp_shader::emit::SLOT_MEMORY),
+            (D3D12_ROOT_PARAMETER_TYPE_SRV, 1u8),
+            (D3D12_ROOT_PARAMETER_TYPE_UAV, larp_shader::emit::SLOT_FAULTS),
+        ]
+        .map(|(kind, slot)| D3D12_ROOT_PARAMETER1 {
+            ParameterType: kind,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                    ShaderRegister: u32::from(slot),
+                    RegisterSpace: 1,
+                    Flags: super::root_descriptor_flags(kind, slot),
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+        let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+            Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+            Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+                Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                    NumParameters: params.len() as u32,
+                    pParameters: params.as_ptr(),
+                    Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                    ..Default::default()
+                },
+            },
+        };
+        let mut blob = None;
+        let mut err = None;
+        // SAFETY: valid versioned root signature description on stack.
+        let res = unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut err)) };
+        assert!(res.is_ok(), "root signature serialization failed: {res:?}");
+        assert!(blob.is_some());
     }
 }
 
