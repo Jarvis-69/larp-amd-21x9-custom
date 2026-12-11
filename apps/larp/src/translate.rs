@@ -183,6 +183,20 @@ pub fn run(
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
+    // `LARP_TRANSLATE_HOST=amd-rdna2`: translate as the layer does on an RX 6000 card, whose
+    // device this tool does not make (`emit::host::Host` makes pipelines only): the AMD forms
+    // (`set_host_amd`: LARP_NO_LIVE_QUADS' default list and the other AMD-only paths), the
+    // RDNA 2 ones, waves of up to 64 lanes, and the probes' answers of an RX 6900 XT (no native
+    // float-to-half conversion, native half min/max). Unset: as for a host the translator knows
+    // nothing of, as before.
+    if std::env::var("LARP_TRANSLATE_HOST").is_ok_and(|v| v.trim().eq_ignore_ascii_case("amd-rdna2")) {
+        larp_shader::emit::set_host_amd(true);
+        larp_shader::emit::set_host_rdna2(true);
+        larp_shader::emit::half_convert::set_native(false);
+        larp_shader::emit::half_convert::set_native_min_max(true);
+        larp_shader::emit::set_host_max_wave(64);
+        println!("host         as an AMD RDNA 2 card (LARP_TRANSLATE_HOST=amd-rdna2)");
+    }
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
     if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
