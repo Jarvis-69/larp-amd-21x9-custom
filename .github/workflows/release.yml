@@ -1,6 +1,7 @@
-# Release automatique du fork. Une étiquette amd-<version>-test.N (sur main) ou
-# amd-<version>-stable.N (sur stable) poussée sur GitHub compile le code de l'étiquette,
-# fait le ZIP et publie la release. Côté PC : tools/custom-release/publier.ps1.
+# Release automatique du fork. Une étiquette amd-<version>-test.N (sur main),
+# amd-<version>-stable.N (sur stable) ou amd-<version>-portwatch.N (sur portwatch : le code
+# de la stable avec les réglages du PortWatch Lab) poussée sur GitHub compile le code de
+# l'étiquette, fait le ZIP et publie la release. Côté PC : tools/custom-release/publier.ps1.
 name: Release
 
 on:
@@ -8,6 +9,7 @@ on:
     tags:
       - 'amd-*-test.*'
       - 'amd-*-stable.*'
+      - 'amd-*-portwatch.*'
 
 permissions:
   contents: write

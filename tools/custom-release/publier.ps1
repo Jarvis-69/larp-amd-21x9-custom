@@ -3,10 +3,11 @@
 Publie une version du fork sans passer par le site de GitHub.
 
 .DESCRIPTION
-1. Vérifie le dépôt : branche main pour une test, stable pour une stable ; rien en attente de
+1. Vérifie le dépôt : branche main pour une test, stable pour une stable, portwatch pour une
+   version du PortWatch Lab (le code de la stable avec les réglages du Lab) ; rien en attente de
    commit ; notes de la version dans tools/custom-release/notes/.
-2. Prend l'étiquette suivante : amd-<base>-test.N (les custom.N comptent comme des tests) ou
-   amd-<base>-stable.N.
+2. Prend l'étiquette suivante : amd-<base>-test.N (les custom.N comptent comme des tests),
+   amd-<base>-stable.N ou amd-<base>-portwatch.N.
 3. Pose l'étiquette, puis pousse la branche et l'étiquette sur origin.
 4. Attend que GitHub Actions (workflow Release) compile et publie la release, puis donne son
    adresse et son ZIP.
@@ -18,7 +19,7 @@ Git Credential Manager peut ouvrir sa fenêtre de connexion à GitHub (une fois 
 powershell -ExecutionPolicy Bypass -File tools\custom-release\publier.ps1 -Canal test
 #>
 param(
-    [Parameter(Mandatory = $true)] [ValidateSet('test', 'stable')] [string]$Canal,
+    [Parameter(Mandatory = $true)] [ValidateSet('test', 'stable', 'portwatch')] [string]$Canal,
     # La version de larp-amd sous le fork.
     [string]$Base = 'amd-4.6.1',
     # Numéro imposé ; par défaut, le suivant.
@@ -56,7 +57,7 @@ function Get-GitHub([string]$Path) {
 }
 
 # 1. Le dépôt.
-$branch = if ($Canal -eq 'test') { 'main' } else { 'stable' }
+$branch = switch ($Canal) { 'test' { 'main' } 'stable' { 'stable' } 'portwatch' { 'portwatch' } }
 $current = "$(Invoke-Git rev-parse --abbrev-ref HEAD)".Trim()
 if ($current -ne $branch) { throw "Une version $Canal se publie depuis $branch ; le dépôt est sur $current." }
 if (Invoke-Git status --porcelain) { throw 'Des changements ne sont pas commités.' }
@@ -68,7 +69,7 @@ $script:repo = $Matches[2]
 # 2. L'étiquette.
 $remoteTags = @(Invoke-Git ls-remote --tags origin | ForEach-Object { (($_ -split "`t")[1] -replace '^refs/tags/', '') -replace '\^\{\}$', '' })
 $localTags = @(Invoke-Git tag -l "$Base-*")
-$kinds = if ($Canal -eq 'test') { '(test|custom)' } else { 'stable' }
+$kinds = switch ($Canal) { 'test' { '(test|custom)' } default { $Canal } }
 $pattern = '^' + [regex]::Escape($Base) + "-$kinds\.(?<n>[0-9]+)$"
 $numbers = @($remoteTags + $localTags | ForEach-Object { if ($_ -match $pattern) { [int]$Matches['n'] } })
 $n = if ($Numero -gt 0) { $Numero } else { [int]($numbers | Measure-Object -Maximum).Maximum + 1 }
