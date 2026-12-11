@@ -2,6 +2,8 @@
 
 > larp-amd tuned for a Radeon RX 6000 and a 21:9 ultrawide screen: pull requests ahead of upstream, a few patches of its own, and settings files ready to copy.
 
+> **This is the `portwatch` branch**: stable 5's code with the settings of the PortWatch Lab's test method, a 3840x2160 output, FSR in Quality mode (2560x1440 rendered) and no frame generation. For everyday play, take the [stable](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) version.
+
 This repository is a personal fork of [larp-amd](https://github.com/iceboerg00/larp-amd), the AMD variant of the [larp](https://github.com/larpcity/larp) compatibility layer. It starts from larp-amd 4.6.1 and adds pull requests that are not merged yet, plus a few patches of its own. It also holds the settings files in use, at the same paths as in the game folder.
 
 It comes in two versions: the **stable** one, already played, in the [`stable`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/stable) branch, and the **test** one, with new things to try, in the `main` branch described here. A **PortWatch** build, in the [`portwatch`](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/tree/portwatch) branch, is the stable code with the settings of the PortWatch Lab's test method. See [Versions](#versions).
@@ -155,21 +157,21 @@ They are laid out as in the game folder:
 | In this repository | Role |
 |---|---|
 | [`bin/launch.ps1`](bin/launch.ps1) | larp-amd 4.6.1's launcher, with the own keys |
-| [`options.ini`](options.ini) | Launch options: 60 FPS at most, XeSS 2x frame generation, `pipeline_wait = 8`, `game_taa = keep`, `defer_lists = on` |
+| [`options.ini`](options.ini) | Launch options: 60 FPS at most, no frame generation (the PortWatch Lab's method), `pipeline_wait = 8`, `game_taa = keep`, `defer_lists = on` |
 | [`data/7952987A/settings.ini`](data/7952987A/settings.ini) | The game's graphics settings, which the F10 menu also changes |
 
-Adapt `resolution = 3440x1440` to your screen. `language = en` sets larp's menus in English; change it to your language if you like (`fr`, `de`, `pl`, `tr`, `zh-CN`, `zh-TW`). The game's own language does not come from these files.
+`resolution = 3840x2160` is the PortWatch Lab's output: on a smaller screen, first turn on Virtual Super Resolution in AMD Software and set Windows to 3840x2160. `language = en` sets larp's menus in English; change it to your language if you like (`fr`, `de`, `pl`, `tr`, `zh-CN`, `zh-TW`). The game's own language does not come from these files.
 
 ## Visual settings: differences from larp-amd
 
 <!-- reglages:debut -->
-larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd. Since test 5, no setting goes above the game's own value on the console (Series X).
+larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) values and larp its own defaults. Here, setting by setting, is everything this fork changes in the picture. The rest is identical to larp-amd. Since test 5, no setting goes above the game's own value on the console (Series X). In this PortWatch build, the output (3840x2160, as larp-amd), the render size and the absence of frame generation follow the PortWatch Lab's method; the rest is stable 5's.
 
 **Sharper or more detailed than larp-amd**
 
 | Setting | larp-amd | This fork | Effect |
 |---|---|---|---|
-| Render size under FSR (`upscaler_mode`) | performance: 0.5, about 1720x720 | quality: 0.67, about 2288x960, the console's scale | Finer picture |
+| Render size under FSR (`upscaler_mode`) | performance: 0.5, 1920x1080 at 3840x2160 | quality: 0.67, 2560x1440 at 3840x2160, the console's render size | Finer picture |
 
 **Less sharp or less detailed than larp-amd, for FPS**
 
@@ -199,10 +201,8 @@ larp-amd 4.6.1 ships no `settings.ini`: the game keeps its console (Series X) va
 
 | Setting | larp-amd | This fork |
 |---|---|---|
-| Frame generation (`xess_fg`, in `options.ini`) | none, except from the F10 menu | XeSS 2x: one generated frame for each game frame |
 | Frame cap (`frame_rate`, in `options.ini`) | 30 FPS, the game's value, adjustable in F10 | 60 FPS |
 | Pipeline wait (`pipeline_wait`, in `options.ini`) | full | 8 milliseconds at most: fewer stutters, but an object whose pipeline is not ready may miss a frame |
-| Output resolution (`resolution`) | 3840x2160, the console's | 3440x1440, the screen's |
 | HUD placement (`hud_placement`) | centred in 16:9 | at the screen edges |
 | Virtual HUD (`virtual_hud`, in `options.ini`) | off: at the screen edges, only the minimap moves | on: the game itself lays out the whole HUD at the screen edges, blurred backdrops and icons included |
 | Window (`borderless`) | as it is | borderless fullscreen |
@@ -217,7 +217,7 @@ Six settings are written at the console's value, so they make no difference: sun
 2. Get this version, either:
    - **the simplest way**: download the ZIP of the latest version from the [Releases](https://github.com/Jarvis-69/larp-amd-rx6000-21x9-custom/releases). It holds `bin\larp.exe`, the replacement shaders and the three settings files;
    - **or** build it (see below). `target\release\larp.exe` goes into `bin\`, the content of `target\shader-replace\` into `bin\shader-replace\`, and the three settings files of this repository to their places.
-3. First back up your `bin\larp.exe`, `bin\launch.ps1`, `options.ini` and `data\7952987A\settings.ini`. Then copy the new files over the larp-amd 4.6.1 folder. Adapt `resolution` and `language` in `settings.ini`.
+3. First back up your `bin\larp.exe`, `bin\launch.ps1`, `options.ini` and `data\7952987A\settings.ini`. Then copy the new files over the larp-amd 4.6.1 folder. Keep `resolution = 3840x2160` for the PortWatch Lab's method, and adapt `language` in `settings.ini`.
 4. At the first launch, all shaders are rebuilt, because the translator changed (#833, #911, #1396, #5514 to #5519, and since tests 11 and 12 #5294 and #3458). Allow 20 to 40 minutes on the title screen (about 18 minutes with a Ryzen 9 5900X). Later launches are quick. Coming from stable 4, they are not rebuilt: stable 5 does not change the translator.
 
 ## Build
