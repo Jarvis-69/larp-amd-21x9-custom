@@ -128,6 +128,13 @@ fn host_values(hash: &mut blake3::Hasher) {
         hash.update(value.as_bytes());
         hash.update(&[0]);
     }
+    // And `LARP_KILLS_GO_ON` likewise: which of those programs have every lane go on past
+    // the kill (an AMD card's default), nothing on a host it takes no program on.
+    if let Some(value) = larp_shader::emit::kills_go_on_key() {
+        hash.update(b"LARP_KILLS_GO_ON=");
+        hash.update(value.as_bytes());
+        hash.update(&[0]);
+    }
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
 }
 

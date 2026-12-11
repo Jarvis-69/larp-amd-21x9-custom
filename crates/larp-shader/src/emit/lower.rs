@@ -507,6 +507,12 @@ struct Lower<'a> {
     descriptor_twins: std::cell::OnceCell<HashMap<(Address, &'static str), (Site, u8)>>,
     scalar: HashMap<Site, Address>,
     exports: HashMap<Site, &'a Export>,
+    /// Signature element of each hardware color export slot ([`color_outputs`]).
+    color_outputs: [Option<usize>; 8],
+    /// Whether the program classifies floats (`v_cmp*_class_f32/f16`), looking for
+    /// NaN or Inf: there the legacy product keeps its exact `0 × anything = 0`
+    /// ([`Self::fast_mul_ok`]).
+    has_class_check: bool,
     interps: HashMap<Site, &'a Interp>,
     handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
     /// Element strides read from the host's table by heap slot
@@ -2329,6 +2335,30 @@ pub(super) fn fast_legacy_mul() -> bool {
     }
 }
 
+/// `LARP_AMD_WAVE32_CS` (LarpCity #5508, vezlin1): on an AMD host, whether a compute program
+/// whose lanes are independent ([`amd_wave32_cs_for`]) declares `WaveSize(32)`. Without a
+/// wave size AMD's compiler may run it in waves of 64, with twice the lanes in each branch it
+/// takes apart and half the waves in flight for its registers. On by default on AMD hosts,
+/// `0` / `off` leaves the wave size to the driver as before; no other host is changed. Part
+/// of the translation: the shader cache keys on it ([`crate::SWITCHES`] and
+/// [`super::key::REVISIONS`]).
+pub(super) fn amd_wave32_cs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd()
+        && *ON.get_or_init(|| {
+            std::env::var_os("LARP_AMD_WAVE32_CS").is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+        })
+}
+
+/// Whether a compute program that neither reads other lanes nor shares LDS within one wave
+/// without barriers (no `console_lanes`, not one wave with LDS: those keep the console's wave
+/// size) declares `WaveSize(32)` where [`amd_wave32_cs`] is on: one without LDS, or written
+/// for the console's waves of 32. A console wave64 program with LDS keeps no wave size: its
+/// lanes may share LDS within the console wave without a barrier.
+pub(super) fn amd_wave32_cs_for(on: bool, lds_dwords: u32, wave64: bool) -> bool {
+    on && (lds_dwords == 0 || !wave64)
+}
+
 /// Whether BVH builder (`is_spilled`) atomic instructions emit a UAV device
 /// memory fence (`dx.op.barrier(2)`): on by default on AMD GPUs (port of
 /// VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`), off by default
@@ -2626,6 +2656,21 @@ thread_local! {
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_lists`].
     static LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_kills_going_on`].
+    static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with every lane of a pixel program going on past its kills ([`Lower::quad_live`]
+/// taken as true everywhere; LarpCity #3535, bobjoe400): no lane asks its quad and none leaves
+/// at the kill, the killed ones run on until the export, which discards them. The lanes that
+/// go on keep their quad partners, so what they sample past the kill has its derivatives; the
+/// lanes of a quad without a live lane run on where the console's are out of EXEC, as at a
+/// kill inside a per-lane branch.
+pub(super) fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
+    let was = KILLS_GO_ON.replace(true);
+    let r = f();
+    KILLS_GO_ON.set(was);
+    r
 }
 
 /// Runs `f` with every table's constant view read through the lists
@@ -2859,6 +2904,46 @@ fn packed_half(
     })
 }
 
+/// DXIL signature element for each hardware color export. The full-width
+/// patches can number EXPs densely across the nonzero CB_SHADER_MASK nibbles.
+/// Decide for the whole program: a compact slot can itself be a valid row.
+///
+/// The compact mapping is taken only when the exports cover exactly
+/// `mrt0..mrtN-1` for the N enabled rows. A program that exports a strict
+/// subset of its enabled rows (e.g. the mask enables rows 0 and 2 but only
+/// `mrt0` is written) deliberately keeps the direct mapping: such slots fit
+/// either numbering, and the direct one is what every program used before,
+/// so an ambiguous program translates as it always did.
+fn color_outputs(stage: &StageIo, outputs: &[SigElement], exports: &[Export]) -> [Option<usize>; 8] {
+    let mut direct = [None; 8];
+    let StageIo::Ps { cb_shader_mask, .. } = stage else {
+        return direct;
+    };
+    for (id, output) in outputs.iter().enumerate() {
+        if output.kind == 16
+            && let Some(row @ 0..=7) = output.row
+        {
+            direct[row as usize].get_or_insert(id);
+        }
+    }
+    let mut compact = [None; 8];
+    let mut count = 0;
+    for (row, id) in direct.iter().enumerate() {
+        if (cb_shader_mask >> (4 * row)) & 0xf != 0 {
+            let Some(id) = *id else { return direct };
+            compact[count] = Some(id);
+            count += 1;
+        }
+    }
+    let mut slots = 0u16;
+    for export in exports {
+        if let Target::Color(n @ 0..=7) = export.target {
+            slots |= 1 << n;
+        }
+    }
+    if slots == (1 << count) - 1 { compact } else { direct }
+}
+
 /// The pixel inputs packing two 16-bit rows per dword, as (first row,
 /// second row) ([`packed_layout`]).
 fn input_packs(io: &StageIo, inputs: &[SigElement]) -> Vec<(u8, Option<u8>)> {
@@ -3015,6 +3100,12 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
+        let has_class_check = insts().any(|i| {
+            matches!(
+                i.name(),
+                "v_cmp_class_f32" | "v_cmp_class_f16" | "v_cmpx_class_f32" | "v_cmpx_class_f16"
+            )
+        });
         let writes_uavs = insts().any(|i| {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
                 && (i.name().contains("store") || i.name().contains("atomic"))
@@ -3205,6 +3296,9 @@ impl<'a> Lower<'a> {
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
+            } else if amd_wave32_cs_for(amd_wave32_cs(), s.lds_dwords, x.native.wave64) {
+                // lanes on their own: waves of 32 on AMD (LarpCity #5508)
+                s.wave_size = Some(32);
             }
         }
         let mut no_barrier = HashSet::new();
@@ -3359,6 +3453,8 @@ impl<'a> Lower<'a> {
             descriptor_twins: Default::default(),
             scalar: x.res.scalar.iter().copied().collect(),
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
+            color_outputs: color_outputs(&x.native.io, &x.outputs, &x.io.exports),
+            has_class_check,
             interps: {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
                 // A first half whose result is also read as data (an f16 second half keeps
@@ -5549,6 +5645,18 @@ impl<'a> Lower<'a> {
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
     }
 
+    /// Whether the legacy product of `a` and `b` may be the plain one
+    /// (`LARP_FAST_LEGACY_MUL`): not in a program that looks for NaN or Inf, nor
+    /// where either factor may be non-finite ([`Module::may_be_non_finite`]),
+    /// where `0 × Inf` would give NaN in place of 0, which shows as black blocks
+    /// (ported from `skuza-oss/vodka` f9586a27).
+    fn fast_mul_ok(&self, a: V, b: V) -> bool {
+        fast_legacy_mul()
+            && !self.has_class_check
+            && !self.s.m.may_be_non_finite(a, 3)
+            && !self.s.m.may_be_non_finite(b, 3)
+    }
+
     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
     ///
@@ -5562,7 +5670,7 @@ impl<'a> Lower<'a> {
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
-        if fast_legacy_mul() {
+        if self.fast_mul_ok(a, b) {
             return self.s.m.bin(c, Bin::Mul, a, b);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
@@ -6982,6 +7090,13 @@ impl<'a> Lower<'a> {
         let t = self.s.m.bool(true);
         let at = self.def_block.get(&v).copied();
         if !self.s.pixel || at != Some(self.cur_ir) {
+            return Ok(t);
+        }
+        if KILLS_GO_ON.get() {
+            // ([`with_kills_going_on`]: no lane asks its quad)
+            if self.quad_live_on.insert(v) {
+                LIVE_QUADS.with(|n| n.set([n.get()[0], n.get()[1] + 1]));
+            }
             return Ok(t);
         }
         let whole = self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st));
@@ -8806,6 +8921,23 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if matches!(kind, Some(u) if u.kind == ResourceType::Srv) {
+            // The console's range check gives zero for the bytes past the
+            // title's view; the whole-heap form of a table entry
+            // (`BYTES_IN_HEAP`) keeps the view's start but not its end. For
+            // the programs `by_hash::BOUNDED_SCALAR_READS` names (the mirror
+            // makeup's blur reads seven weight pairs, by a count from its
+            // constants, from a view of two), a read at an offset the code
+            // computes takes its entry as a slot alone: the host binds a raw
+            // view with the title's bounds, and D3D12 gives zero past it, also
+            // for single dwords of a wider load across its end. A read at an
+            // offset fixed in the code keeps the heap form: such offsets lie
+            // in the layout the title declared for the view. Every other
+            // program keeps the heap form.
+            if super::by_hash::current_lowering().bounded_scalar_reads
+                && !matches!(addr, V::Const(_))
+            {
+                self.note_slot(src);
+            }
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
@@ -11228,7 +11360,7 @@ impl<'a> Lower<'a> {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
                     }
-                    _ if fast_legacy_mul() => self.fmad(a, bb, acc),
+                    _ if self.fast_mul_ok(a, bb) => self.fmad(a, bb, acc),
                     _ => {
                         let m = self.legacy_mul(inst, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
@@ -11238,7 +11370,7 @@ impl<'a> Lower<'a> {
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = if name == "v_mad_legacy_f32" && fast_legacy_mul() {
+                let r = if name == "v_mad_legacy_f32" && self.fast_mul_ok(a, bb) {
                     self.fmad(a, bb, cc)
                 } else {
                     let m = if name == "v_mad_legacy_f32" {
@@ -15575,10 +15707,10 @@ impl<'a> Lower<'a> {
                 break;
             }
             let found = match e.target {
-                Target::Color(n) => outputs
-                    .iter()
-                    .position(|o| o.kind == 16 && o.row == Some(u32::from(n)))
-                    .map(|id| (id, ch)),
+                Target::Color(n) => self
+                    .color_outputs
+                    .get(usize::from(n))
+                    .and_then(|&id| id.map(|id| (id, ch))),
                 Target::Position(0) => by_kind(3).map(|id| (id, ch)),
                 Target::Depth => match ch {
                     0 => by_kind(17)
@@ -16516,6 +16648,81 @@ fn magnitude_predicates_select_the_guest_classes() {
 }
 
 #[cfg(test)]
+mod color_output_tests {
+    use super::*;
+
+    fn routes(rows: &[u32], cb_shader_mask: u32, slots: &[u8]) -> [Option<usize>; 8] {
+        let stage = StageIo::Ps {
+            inputs: vec![],
+            input_addr: 0,
+            db_shader_control: 0,
+            cb_shader_mask,
+            patches: vec![],
+        };
+        // Put a non-color element first so an element ID cannot be mistaken for a row.
+        let output = |kind, row: Option<u32>| SigElement {
+            name: String::new(),
+            index: row.unwrap_or(0),
+            kind,
+            comp: 9,
+            interp: 0,
+            row,
+            col: 0,
+            cols: 4,
+            usage: 0,
+            half: false,
+        };
+        let outputs: Vec<_> = std::iter::once(output(17, None))
+            .chain(rows.iter().map(|&row| output(16, Some(row))))
+            .collect();
+        let exports: Vec<_> = slots
+            .iter()
+            .copied()
+            .map(Target::Color)
+            .chain([Target::Depth, Target::Null])
+            .map(|target| Export { site: (0, 0), target, values: [None; 4], compressed: false, done: false })
+            .collect();
+        color_outputs(&stage, &outputs, &exports)
+    }
+
+    #[test]
+    fn compact_and_direct_exports_for_every_target_mask() {
+        for mask in 0u16..256 {
+            // Deliberately reverse the signature and instruction order. Only the
+            // hardware slot number and the logical target's row determine routing.
+            let rows: Vec<u32> = (0..8).rev().filter(|r| mask & (1 << r) != 0).collect();
+            let channels = rows.iter().fold(0, |m, r| m | (0x5 << (4 * r)));
+            let count = rows.len();
+            let dense: Vec<_> = (0..count as u8).rev().collect();
+            let direct: Vec<_> = rows.iter().map(|&row| row as u8).collect();
+            let compact_routes = routes(&rows, channels, &dense);
+            let direct_routes = routes(&rows, channels, &direct);
+            for (n, &row) in rows.iter().rev().enumerate() {
+                assert_eq!(compact_routes[n], Some(count - n), "compact {mask:#x}");
+                assert_eq!(direct_routes[row as usize], Some(count - n), "direct {mask:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_exports_keep_direct_rows() {
+        let rows = [0, 2, 4];
+        for (mask, slots) in [(0xf0f0f, &[0, 2][..]), (0xf000f0f, &[0, 1, 2])] {
+            let map = routes(&rows, mask, slots);
+            assert_eq!(map, [Some(1), None, Some(2), None, Some(3), None, None, None]);
+        }
+        // A dual-source PS exposes two output semantics for one blended attachment.
+        assert_eq!(&routes(&[0, 1], 0xf, &[0, 1])[..2], &[Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn repeated_exports_and_declared_but_disabled_rows() {
+        let map = routes(&[0, 1, 2, 3, 4], 0xf0f0f, &[2, 0, 1, 2]);
+        assert_eq!(&map[..3], &[Some(1), Some(3), Some(5)]);
+    }
+}
+
+#[cfg(test)]
 mod cmp_class_tests {
     fn ref_cmp_class(x: u32, f16: bool, mask: u32) -> bool {
         let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
@@ -16628,5 +16835,152 @@ mod cmp_class_tests {
             }
         }
         assert!(fast_masks >= 56, "expected >= 56 fast masks, got {fast_masks}");
+    }
+}
+
+#[cfg(test)]
+mod amd_wave32_cs_tests {
+    //! LarpCity #5508 (vezlin1): lane-independent compute programs declare `WaveSize(32)` on AMD.
+    use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
+    use crate::{io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25]
+    }
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+        [
+            0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
+            (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
+        ]
+    }
+
+    const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
+        [
+            0x38 << 26 | 0x1C << 18 | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8,
+        ]
+    }
+
+    /// A console compute program of `threads` (`wave64`, `lds_granules` of LDS) that runs `body`
+    /// and stores `v0`, lowered on a host [`super::host_is_amd`] says is `is_amd` (`None`: as set).
+    fn lower_cs(wave64: bool, threads: [u32; 3], lds_granules: u32, body: &[u32], is_amd: Option<bool>) -> super::Lowered {
+        struct ResetAmd(Option<bool>);
+        impl Drop for ResetAmd {
+            fn drop(&mut self) {
+                super::TEST_HOST_AMD.set(self.0);
+            }
+        }
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+        words.push(S_ENDPGM);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64,
+            vgprs: 8,
+            layout: vec![RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 4,
+                slot: 1,
+            }],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: (5 << 1) | ((lds_granules & 0x1FF) << 15), threads }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let _guard = ResetAmd(super::TEST_HOST_AMD.replace(is_amd));
+        super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower")
+    }
+
+    #[test]
+    fn the_predicate_takes_programs_without_lds_or_written_for_waves_of_32() {
+        for (on, lds_dwords, wave64, expected) in [
+            (false, 0, false, false),
+            (false, 0, true, false),
+            (false, 128, false, false),
+            (false, 128, true, false),
+            (true, 0, false, true),
+            (true, 0, true, true),
+            (true, 128, false, true),
+            (true, 128, true, false),
+        ] {
+            assert_eq!(
+                super::amd_wave32_cs_for(on, lds_dwords, wave64),
+                expected,
+                "on={on} lds_dwords={lds_dwords} wave64={wave64}"
+            );
+        }
+    }
+
+    /// (`LARP_AMD_WAVE32_CS` unset in the test process: on.)
+    #[test]
+    fn amd_declares_waves_of_32_for_lanes_on_their_own_and_other_hosts_stay_as_they_were() {
+        // v_mov_b32 v0, 0: no lane reads another
+        let plain = [vop1(0x001, 0, 128)];
+
+        // A wave64 program without LDS: WaveSize(32) on AMD, nothing elsewhere.
+        let other = lower_cs(true, [64, 1, 1], 0, &plain, Some(false));
+        let amd = lower_cs(true, [64, 1, 1], 0, &plain, Some(true));
+        assert_eq!(other.wave_size, None);
+        assert_eq!(amd.wave_size, Some(32));
+        assert_ne!(amd.dxil, other.dxil);
+
+        // A wave32 program with LDS (a group of two waves): WaveSize(32) on AMD.
+        let other = lower_cs(false, [64, 1, 1], 1, &plain, Some(false));
+        let amd = lower_cs(false, [64, 1, 1], 1, &plain, Some(true));
+        assert_eq!(other.wave_size, None);
+        assert_eq!(amd.wave_size, Some(32));
+
+        // A wave64 program with LDS in a group of two waves: no wave size on AMD either.
+        let other = lower_cs(true, [128, 1, 1], 1, &plain, Some(false));
+        let amd = lower_cs(true, [128, 1, 1], 1, &plain, Some(true));
+        assert_eq!(amd.wave_size, None);
+        assert_eq!(amd.dxil, other.dxil);
+
+        // A wave64 program reading lanes (v_mbcnt_lo_u32_b32): the console's 64 everywhere.
+        let cross_lane = vop3(0x365, 0, 193, 128, 128);
+        let other = lower_cs(true, [64, 1, 1], 0, &cross_lane, Some(false));
+        let amd = lower_cs(true, [64, 1, 1], 0, &cross_lane, Some(true));
+        assert_eq!(other.wave_size, Some(64));
+        assert_eq!(amd.wave_size, Some(64));
+        assert_eq!(amd.dxil, other.dxil);
     }
 }

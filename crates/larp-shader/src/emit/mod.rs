@@ -269,7 +269,12 @@ pub fn direct_constants() -> bool {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
-///   over the blocks above it.
+///   over the blocks above it, 128 a block with nothing in it but a jump
+///   left out, in compute programs, 256 that in programs of every stage
+///   too (not part of the default), 512 a join inside a loop that a
+///   branch's region is entered by from the side copied into each block
+///   that branches to it (`255`: the default without it; `127`: without it
+///   and 128).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
@@ -287,7 +292,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::KNOWN)
 }
 
 /// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
@@ -365,8 +370,10 @@ pub struct HostShader {
     pub constant_reads: Vec<(u8, u32, u32, u32)>,
     /// The table entries (root parameter, entry) whose dword the program
     /// takes as a view's heap slot alone: it reads the view's descriptor as
-    /// numbers (its size), or reads or writes the view through a handle that
-    /// is no raw shader view's. With
+    /// numbers (its size), reads or writes the view through a handle that
+    /// is no raw shader view's, or (for the programs
+    /// `by_hash::BOUNDED_SCALAR_READS` names) needs its bounds for a scalar
+    /// buffer read at an offset the code computes. With
     /// [`EVERY_ENTRY`] for the entry: any entry of the table (it reaches
     /// the table for such a use at a place its code does not fix). At
     /// every other entry the host may name a buffer view's bytes where they
@@ -604,6 +611,12 @@ pub fn host_is_amd_now() -> bool {
     lower::host_is_amd()
 }
 
+/// Whether lane-independent compute programs declare waves of 32 on this host
+/// (`LARP_AMD_WAVE32_CS`, an AMD host's default; for the log).
+pub fn amd_wave32_cs() -> bool {
+    lower::amd_wave32_cs()
+}
+
 pub fn learned_takes(container: &[u8]) -> bool {
     *no_live_quads() == NoLiveQuads::ByHost
         && lower::host_is_amd()
@@ -687,6 +700,60 @@ pub fn no_live_quads_key() -> Option<String> {
     no_live_quads().key(lower::host_is_amd())
 }
 
+/// `LARP_KILLS_GO_ON` (LarpCity #3535, bobjoe400): of the pixel programs `LARP_NO_LIVE_QUADS`
+/// takes on an AMD host ([`NoLiveQuads`]; by default those of [`DEFAULT_NO_LIVE_QUADS`] and
+/// those learned on this PC), the ones translated with every lane going on past the kill, the
+/// killed ones until the export ([`lower::with_kills_going_on`]), instead of with the killed
+/// lanes leaving at the kill. Read as `LARP_NO_LIVE_QUADS` is (`0`, `all`, a list of program
+/// hashes); unset, every such program. On another host it takes none, whatever it says
+/// ([`kills_go_on_takes`]). `0` gives the translations from before this form: the switch to
+/// set where the form removes the device.
+///
+/// A third form beside the two of [`NoLiveQuads`]: as the first, a lane that goes on past a
+/// kill has its quad partners, so a sample past the kill has its derivatives (with the lanes
+/// leaving at the kill it has not: the level of detail of a texture sampled past a kill is
+/// undefined in the pixels beside a killed one, which shows as thin stepped outlines around
+/// alpha-tested foliage, LarpCity #3027); as the second, no lane reads the live bits of its
+/// quad (`isHelperLane`, four `QuadReadLaneAt`) and none leaves at the kill: the two things
+/// the first form does where the AMD Windows driver removed the device (#353). Run in play
+/// with every such program in it on an RX 9070 XT and, by a tester, an RX 6750 XT (RDNA 2).
+fn kills_go_on() -> &'static NoLiveQuads {
+    static ASKED: std::sync::OnceLock<NoLiveQuads> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| parse_no_live_quads(std::env::var("LARP_KILLS_GO_ON").ok().as_deref()))
+}
+
+/// Whether `asked` (`LARP_KILLS_GO_ON`) takes the pixel program `hash`, one `LARP_NO_LIVE_QUADS`
+/// takes: only on an AMD host (`host_amd`), where unset (or not readable) it takes every one.
+fn kills_go_on_takes(asked: &NoLiveQuads, host_amd: bool, hash: u64) -> bool {
+    host_amd
+        && match asked {
+            NoLiveQuads::ByHost => true,
+            other => other.takes(host_amd, hash),
+        }
+}
+
+/// Runs `f` with every pixel program lowered in the form where every lane goes on past its
+/// kills ([`lower::with_kills_going_on`]), whatever the switches say: for tools that check
+/// that form (`larp translate` with `LARP_TRANSLATE_KILLS_GO_ON=all`).
+pub fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
+    lower::with_kills_going_on(f)
+}
+
+/// `LARP_KILLS_GO_ON` as it comes out on this host, for the translation cache's key and the
+/// log: `all` (an AMD card's default included), a list of hashes, or nothing (`0`, or a host
+/// that is no AMD card), so the keys of the hosts and runs it changes nothing for stay as they
+/// were. The host's vendor is read at each call, as for [`no_live_quads_key`].
+pub fn kills_go_on_key() -> Option<String> {
+    if !lower::host_is_amd() {
+        return None;
+    }
+    match kills_go_on() {
+        NoLiveQuads::ByHost | NoLiveQuads::All => Some("all".to_owned()),
+        NoLiveQuads::None => None,
+        NoLiveQuads::Named(named) => Some(named.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(",")),
+    }
+}
+
 /// [`translate`] with every pixel program's killed lanes leaving at the kill, whatever
 /// `LARP_NO_LIVE_QUADS` says: the form [`NoLiveQuads`] picks, for tools and tests.
 pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, ShaderError> {
@@ -699,8 +766,10 @@ pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, Shader
 
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
-/// leaving at the kill ([`structure::without_live_quads`]), as before they went on; so is
-/// one `LARP_NO_LIVE_QUADS` takes ([`NoLiveQuads`]), without the first form being tried.
+/// leaving at the kill ([`structure::without_live_quads`]), as before they went on. One
+/// `LARP_NO_LIVE_QUADS` takes ([`NoLiveQuads`]) is translated without the first form being
+/// tried: with every lane going on past the kill if `LARP_KILLS_GO_ON` takes it too
+/// ([`kills_go_on`], an AMD card's default), else with the killed lanes leaving at the kill.
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
@@ -711,6 +780,17 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
     let takes = no_live_quads().takes(lower::host_is_amd(), h)
         || (*no_live_quads() == NoLiveQuads::ByHost && lower::host_is_amd() && learned(h));
     if takes && !structure::live_quad_sources(p).is_empty() {
+        if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), h) {
+            // Every lane goes on past the kills; a program that does not translate so leaves
+            // at them, as one that does not translate in the first form does.
+            return match lower::with_kills_going_on(|| translate_structured(c, native, p)) {
+                Err(e) => {
+                    FELL_BACK.with(|f| f.set(Some(e)));
+                    structure::without_live_quads(|| translate_structured(c, native, p))
+                }
+                r => r,
+            };
+        }
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
     match translate_structured(c, native, p) {
@@ -1530,10 +1610,34 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
 
 #[cfg(test)]
 mod no_live_quads_tests {
-    use super::{DEFAULT_NO_LIVE_QUADS, NoLiveQuads, parse_no_live_quads};
+    use super::{DEFAULT_NO_LIVE_QUADS, NoLiveQuads, kills_go_on_takes, parse_no_live_quads};
 
     const A: u64 = 0xc10e_7d95_d826_6d2a;
     const B: u64 = 0x43fc_2af1_f709_20f1;
+
+    /// `LARP_KILLS_GO_ON` (LarpCity #3535): unset or not readable, every program
+    /// `LARP_NO_LIVE_QUADS` takes on an AMD host; `0` none; a list only its programs; and on
+    /// another host none, whatever it says.
+    #[test]
+    fn kills_go_on_is_an_amd_hosts_default_and_zero_turns_it_off() {
+        for unset in [None, Some(""), Some("  "), Some("junk")] {
+            let asked = parse_no_live_quads(unset);
+            for program in DEFAULT_NO_LIVE_QUADS.into_iter().chain([A + 1]) {
+                assert!(kills_go_on_takes(&asked, true, program), "{unset:?}");
+                assert!(!kills_go_on_takes(&asked, false, program), "{unset:?}");
+            }
+        }
+        for off in ["0", "off", "none"] {
+            let asked = parse_no_live_quads(Some(off));
+            assert!(!kills_go_on_takes(&asked, true, A) && !kills_go_on_takes(&asked, false, A), "{off:?}");
+        }
+        let asked = parse_no_live_quads(Some("all"));
+        assert!(kills_go_on_takes(&asked, true, A) && !kills_go_on_takes(&asked, false, A));
+        let asked = parse_no_live_quads(Some("c10e7d95d8266d2a"));
+        assert!(kills_go_on_takes(&asked, true, A));
+        assert!(!kills_go_on_takes(&asked, true, B));
+        assert!(!kills_go_on_takes(&asked, false, A));
+    }
 
     #[test]
     fn unset_takes_the_default_list_on_an_amd_host_and_none_on_another() {
