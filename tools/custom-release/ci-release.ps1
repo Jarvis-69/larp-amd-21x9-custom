@@ -8,8 +8,9 @@ Fait le ZIP et publie la release d'une étiquette du fork. Lancé par .github/wo
 2. les notes : tools/custom-release/notes/<étiquette>.md, dont la première ligne (« # Titre ») donne
    le titre de la release, puis la section des réglages visuels du README (entre
    <!-- reglages:debut --> et <!-- reglages:fin -->), puis l'empreinte SHA-256 du ZIP ;
-3. la release, par gh : en pré-version pour une test (amd-...-test.N), comme dernière version pour
-   une stable (amd-...-stable.N). Si elle existe déjà, son ZIP, son titre et ses notes sont remplacés.
+3. la release, par gh : en pré-version pour une test (amd-...-test.N) ou une version du PortWatch Lab
+   (amd-...-portwatch.N), comme dernière version pour une stable (amd-...-stable.N). Si elle existe
+   déjà, son ZIP, son titre et ses notes sont remplacés.
 Avec -DryRun, le ZIP et les notes (notes.md) sont faits, rien n'est publié.
 
 .EXAMPLE
@@ -25,11 +26,12 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $utf8 = New-Object Text.UTF8Encoding $false
 
-if ($Tag -notmatch '^amd-([0-9][0-9.]*)-(test|custom|stable)\.[0-9]+$') {
-    throw "Étiquette inattendue : $Tag (attendu : amd-<version>-test.N ou amd-<version>-stable.N)"
+if ($Tag -notmatch '^amd-([0-9][0-9.]*)-(test|custom|stable|portwatch)\.[0-9]+$') {
+    throw "Étiquette inattendue : $Tag (attendu : amd-<version>-test.N, amd-<version>-stable.N ou amd-<version>-portwatch.N)"
 }
 $base = $Matches[1]
-$stable = $Matches[2] -eq 'stable'
+$kind = $Matches[2]
+$stable = $kind -eq 'stable'
 $out = Join-Path $root 'target\custom-release'
 
 # 1. Le ZIP. make-zip.ps1 refuse un larp.exe qui ne porte pas l'étiquette.
@@ -74,7 +76,7 @@ $notesOut = Join-Path $out 'notes.md'
 [IO.File]::WriteAllText($notesOut, $notes + "`n", $utf8)
 "Titre : $title"
 "Notes : $notesOut ($($notes.Length) caractères)"
-'Type : ' + $(if ($stable) { 'stable, publiée comme dernière version' } else { 'test, publiée en pré-version' })
+'Type : ' + $(if ($stable) { 'stable, publiée comme dernière version' } else { "$kind, publiée en pré-version" })
 if ($DryRun) {
     'DryRun : rien de publié.'
     return

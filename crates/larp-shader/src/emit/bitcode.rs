@@ -436,6 +436,48 @@ impl Module {
         }
     }
 
+    /// Whether `v` may hold a non-finite float (`±Inf` or NaN): a float division
+    /// (`v_rcp_f32` too), `exp2`, `log2` or `rsqrt`, or a non-finite constant, traced
+    /// up to `depth` steps back through selects, phis, bitcasts, `0 - x` and `fabs`
+    /// (ported from `skuza-oss/vodka` f9586a27).
+    pub(crate) fn may_be_non_finite(&self, v: V, depth: u32) -> bool {
+        let is_float = |inst: &Inst| matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
+        match v {
+            V::Const(_) => self.float_value(v).is_some_and(|x| !x.is_finite()),
+            V::Inst(idx) => {
+                let inst = &self.insts[idx as usize];
+                match &inst.op {
+                    Op::Bin(Bin::SDiv, _, _) => is_float(inst),
+                    Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.unary.f32" => {
+                        match args.first().and_then(|&op| self.int_value(op)) {
+                            // Exp, Log, Rsqrt.
+                            Some(21 | 23 | 25) => true,
+                            // FAbs.
+                            Some(6) if depth > 0 => {
+                                args.get(1).is_some_and(|&a| self.may_be_non_finite(a, depth - 1))
+                            }
+                            _ => false,
+                        }
+                    }
+                    Op::Bin(Bin::Sub, a, b)
+                        if depth > 0 && is_float(inst) && self.float_value(*a) == Some(0.0) =>
+                    {
+                        self.may_be_non_finite(*b, depth - 1)
+                    }
+                    Op::Select(_, t, f) if depth > 0 => {
+                        self.may_be_non_finite(*t, depth - 1) || self.may_be_non_finite(*f, depth - 1)
+                    }
+                    Op::Phi(arms) if depth > 0 => {
+                        arms.iter().any(|&(a, _)| self.may_be_non_finite(a, depth - 1))
+                    }
+                    Op::Cast(Cast::Bitcast, x) if depth > 0 => self.may_be_non_finite(*x, depth - 1),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn typed_buffer_accesses(&self) -> impl Iterator<Item = (&str, [i64; 2], Option<i64>)> {
         self.insts.iter().filter_map(move |inst| {
