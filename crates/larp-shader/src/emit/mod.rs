@@ -732,6 +732,13 @@ fn kills_go_on_takes(asked: &NoLiveQuads, host_amd: bool, hash: u64) -> bool {
         }
 }
 
+/// Runs `f` with every pixel program lowered in the form where every lane goes on past its
+/// kills ([`lower::with_kills_going_on`]), whatever the switches say: for tools that check
+/// that form (`larp translate` with `LARP_TRANSLATE_KILLS_GO_ON=all`).
+pub fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
+    lower::with_kills_going_on(f)
+}
+
 /// `LARP_KILLS_GO_ON` as it comes out on this host, for the translation cache's key and the
 /// log: `all` (an AMD card's default included), a list of hashes, or nothing (`0`, or a host
 /// that is no AMD card), so the keys of the hosts and runs it changes nothing for stay as they

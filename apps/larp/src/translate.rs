@@ -395,12 +395,20 @@ fn translate_programs(
     t: &mut Tally,
     checks: &mut Checks,
 ) {
+    // `LARP_TRANSLATE_KILLS_GO_ON=all`: every pixel program first in the form where every lane
+    // goes on past its kills (`emit::with_kills_going_on`, the form `LARP_KILLS_GO_ON` gives the
+    // programs `LARP_NO_LIVE_QUADS` takes on an AMD card), to check that form offline.
+    let kills_go_on = std::env::var("LARP_TRANSLATE_KILLS_GO_ON").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"));
     for p in programs {
         // A pixel program whose killed lanes go on with their quad and does not translate so:
         // once more with them leaving at the kill, as `emit::translate` does
         // (`structure::without_live_quads`).
         let mut first = Tally { list: t.list, ..Tally::default() };
-        let emitted = translate_program(container, hash, &p, example, &mut first, checks);
+        let emitted = if kills_go_on && p.stage == HwStage::Ps {
+            emit::with_kills_going_on(|| translate_program(container, hash, &p, example, &mut first, checks))
+        } else {
+            translate_program(container, hash, &p, example, &mut first, checks)
+        };
         let quads = || {
             larp_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
         };
