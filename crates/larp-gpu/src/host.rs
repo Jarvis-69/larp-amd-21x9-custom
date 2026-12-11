@@ -2621,6 +2621,14 @@ fn create() -> windows::core::Result<Host> {
                 "shader translation: killed pixels leave at the kill, not with their quad (LARP_NO_LIVE_QUADS; 0 turns it off)"
             );
         }
+        if let (Some(_), Some(programs)) =
+            (larp_shader::emit::no_live_quads_key(), larp_shader::emit::kills_go_on_key())
+        {
+            tracing::info!(
+                programs,
+                "shader translation: of those, every pixel goes on past the kill, the killed ones until the export (LARP_KILLS_GO_ON; 0 turns it off)"
+            );
+        }
         if larp_shader::emit::defer_pixel_discards() {
             tracing::info!(
                 "shader translation: a pixel program's discard exits are made one exit (LARP_DEFER_DISCARDS)"
