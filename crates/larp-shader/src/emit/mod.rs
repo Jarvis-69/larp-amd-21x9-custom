@@ -269,7 +269,12 @@ pub fn direct_constants() -> bool {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
-///   over the blocks above it.
+///   over the blocks above it, 128 a block with nothing in it but a jump
+///   left out, in compute programs, 256 that in programs of every stage
+///   too (not part of the default), 512 a join inside a loop that a
+///   branch's region is entered by from the side copied into each block
+///   that branches to it (`255`: the default without it; `127`: without it
+///   and 128).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
@@ -287,7 +292,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::KNOWN)
 }
 
 /// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
