@@ -2629,6 +2629,11 @@ fn create() -> windows::core::Result<Host> {
                 "shader translation: of those, every pixel goes on past the kill, the killed ones until the export (LARP_KILLS_GO_ON; 0 turns it off)"
             );
         }
+        if larp_shader::emit::amd_wave32_cs() {
+            tracing::info!(
+                "shader translation: compute programs whose lanes are on their own declare waves of 32 (LARP_AMD_WAVE32_CS; 0 turns it off)"
+            );
+        }
         if larp_shader::emit::defer_pixel_discards() {
             tracing::info!(
                 "shader translation: a pixel program's discard exits are made one exit (LARP_DEFER_DISCARDS)"

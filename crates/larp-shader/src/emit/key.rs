@@ -57,6 +57,9 @@ pub const REVISIONS: &[(&str, u32)] = &[
     ("fast_legacy_mul", 2),
     ("native_half_ops", 1),
     ("native_min_max", 1),
+    // AMD: `WaveSize(32)` for compute programs whose lanes are on their own
+    // (`lower::amd_wave32_cs`, LarpCity #5508).
+    ("amd_wave32_cs", 1),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
@@ -77,6 +80,7 @@ fn takes(name: &str) -> bool {
         "fast_legacy_mul" => lower::fast_legacy_mul(),
         "native_half_ops" => super::half_convert::native_ops(),
         "native_min_max" => super::half_convert::native_min_max(),
+        "amd_wave32_cs" => lower::amd_wave32_cs(),
         _ => true,
     }
 }

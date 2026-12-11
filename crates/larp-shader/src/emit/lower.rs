@@ -2335,6 +2335,30 @@ pub(super) fn fast_legacy_mul() -> bool {
     }
 }
 
+/// `LARP_AMD_WAVE32_CS` (LarpCity #5508, vezlin1): on an AMD host, whether a compute program
+/// whose lanes are independent ([`amd_wave32_cs_for`]) declares `WaveSize(32)`. Without a
+/// wave size AMD's compiler may run it in waves of 64, with twice the lanes in each branch it
+/// takes apart and half the waves in flight for its registers. On by default on AMD hosts,
+/// `0` / `off` leaves the wave size to the driver as before; no other host is changed. Part
+/// of the translation: the shader cache keys on it ([`crate::SWITCHES`] and
+/// [`super::key::REVISIONS`]).
+pub(super) fn amd_wave32_cs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd()
+        && *ON.get_or_init(|| {
+            std::env::var_os("LARP_AMD_WAVE32_CS").is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+        })
+}
+
+/// Whether a compute program that neither reads other lanes nor shares LDS within one wave
+/// without barriers (no `console_lanes`, not one wave with LDS: those keep the console's wave
+/// size) declares `WaveSize(32)` where [`amd_wave32_cs`] is on: one without LDS, or written
+/// for the console's waves of 32. A console wave64 program with LDS keeps no wave size: its
+/// lanes may share LDS within the console wave without a barrier.
+pub(super) fn amd_wave32_cs_for(on: bool, lds_dwords: u32, wave64: bool) -> bool {
+    on && (lds_dwords == 0 || !wave64)
+}
+
 /// Whether BVH builder (`is_spilled`) atomic instructions emit a UAV device
 /// memory fence (`dx.op.barrier(2)`): on by default on AMD GPUs (port of
 /// VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`), off by default
@@ -3272,6 +3296,9 @@ impl<'a> Lower<'a> {
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
+            } else if amd_wave32_cs_for(amd_wave32_cs(), s.lds_dwords, x.native.wave64) {
+                // lanes on their own: waves of 32 on AMD (LarpCity #5508)
+                s.wave_size = Some(32);
             }
         }
         let mut no_barrier = HashSet::new();
@@ -16811,3 +16838,149 @@ mod cmp_class_tests {
     }
 }
 
+#[cfg(test)]
+mod amd_wave32_cs_tests {
+    //! LarpCity #5508 (vezlin1): lane-independent compute programs declare `WaveSize(32)` on AMD.
+    use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
+    use crate::{io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25]
+    }
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+        [
+            0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
+            (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
+        ]
+    }
+
+    const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
+        [
+            0x38 << 26 | 0x1C << 18 | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8,
+        ]
+    }
+
+    /// A console compute program of `threads` (`wave64`, `lds_granules` of LDS) that runs `body`
+    /// and stores `v0`, lowered on a host [`super::host_is_amd`] says is `is_amd` (`None`: as set).
+    fn lower_cs(wave64: bool, threads: [u32; 3], lds_granules: u32, body: &[u32], is_amd: Option<bool>) -> super::Lowered {
+        struct ResetAmd(Option<bool>);
+        impl Drop for ResetAmd {
+            fn drop(&mut self) {
+                super::TEST_HOST_AMD.set(self.0);
+            }
+        }
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+        words.push(S_ENDPGM);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64,
+            vgprs: 8,
+            layout: vec![RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 4,
+                slot: 1,
+            }],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: (5 << 1) | ((lds_granules & 0x1FF) << 15), threads }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let _guard = ResetAmd(super::TEST_HOST_AMD.replace(is_amd));
+        super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower")
+    }
+
+    #[test]
+    fn the_predicate_takes_programs_without_lds_or_written_for_waves_of_32() {
+        for (on, lds_dwords, wave64, expected) in [
+            (false, 0, false, false),
+            (false, 0, true, false),
+            (false, 128, false, false),
+            (false, 128, true, false),
+            (true, 0, false, true),
+            (true, 0, true, true),
+            (true, 128, false, true),
+            (true, 128, true, false),
+        ] {
+            assert_eq!(
+                super::amd_wave32_cs_for(on, lds_dwords, wave64),
+                expected,
+                "on={on} lds_dwords={lds_dwords} wave64={wave64}"
+            );
+        }
+    }
+
+    /// (`LARP_AMD_WAVE32_CS` unset in the test process: on.)
+    #[test]
+    fn amd_declares_waves_of_32_for_lanes_on_their_own_and_other_hosts_stay_as_they_were() {
+        // v_mov_b32 v0, 0: no lane reads another
+        let plain = [vop1(0x001, 0, 128)];
+
+        // A wave64 program without LDS: WaveSize(32) on AMD, nothing elsewhere.
+        let other = lower_cs(true, [64, 1, 1], 0, &plain, Some(false));
+        let amd = lower_cs(true, [64, 1, 1], 0, &plain, Some(true));
+        assert_eq!(other.wave_size, None);
+        assert_eq!(amd.wave_size, Some(32));
+        assert_ne!(amd.dxil, other.dxil);
+
+        // A wave32 program with LDS (a group of two waves): WaveSize(32) on AMD.
+        let other = lower_cs(false, [64, 1, 1], 1, &plain, Some(false));
+        let amd = lower_cs(false, [64, 1, 1], 1, &plain, Some(true));
+        assert_eq!(other.wave_size, None);
+        assert_eq!(amd.wave_size, Some(32));
+
+        // A wave64 program with LDS in a group of two waves: no wave size on AMD either.
+        let other = lower_cs(true, [128, 1, 1], 1, &plain, Some(false));
+        let amd = lower_cs(true, [128, 1, 1], 1, &plain, Some(true));
+        assert_eq!(amd.wave_size, None);
+        assert_eq!(amd.dxil, other.dxil);
+
+        // A wave64 program reading lanes (v_mbcnt_lo_u32_b32): the console's 64 everywhere.
+        let cross_lane = vop3(0x365, 0, 193, 128, 128);
+        let other = lower_cs(true, [64, 1, 1], 0, &cross_lane, Some(false));
+        let amd = lower_cs(true, [64, 1, 1], 0, &cross_lane, Some(true));
+        assert_eq!(other.wave_size, Some(64));
+        assert_eq!(amd.wave_size, Some(64));
+        assert_eq!(amd.dxil, other.dxil);
+    }
+}

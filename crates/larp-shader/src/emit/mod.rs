@@ -611,6 +611,12 @@ pub fn host_is_amd_now() -> bool {
     lower::host_is_amd()
 }
 
+/// Whether lane-independent compute programs declare waves of 32 on this host
+/// (`LARP_AMD_WAVE32_CS`, an AMD host's default; for the log).
+pub fn amd_wave32_cs() -> bool {
+    lower::amd_wave32_cs()
+}
+
 pub fn learned_takes(container: &[u8]) -> bool {
     *no_live_quads() == NoLiveQuads::ByHost
         && lower::host_is_amd()
