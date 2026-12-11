@@ -19,7 +19,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default'; defer_lists = 'off'; coalesce_sends = 'on'; skip_untouched_lists = 'on'; copies_on_graphics = 'on'; xefg_queue = 'compute'; keep_compression = 'on'; scoped_twin_barriers = 'on'; direct_constants = 'on'; rt_fast_trace = 'on'; window_cull_order = 'on' }
+$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default'; defer_lists = 'off'; coalesce_sends = 'on'; skip_untouched_lists = 'on'; copies_on_graphics = 'on'; xefg_queue = 'compute'; keep_compression = 'on'; scoped_twin_barriers = 'on'; direct_constants = 'on'; rt_fast_trace = 'on'; window_cull_order = 'on'; exp_copy_pool = 'on' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -146,7 +146,10 @@ if ($opt['defer_lists'] -notin 'off', 'on', 'auto') {
 # perso (test 13): the title's distant-window emissive cull is followed by a barrier, so later work reads the
 # window list it wrote (LARP_WINDOW_CULL_ORDER, larpcity#5243, against windows flickering at night, #3622).
 # On by default; off is the way back.
-foreach ($key in 'coalesce_sends', 'skip_untouched_lists', 'copies_on_graphics', 'keep_compression', 'scoped_twin_barriers', 'direct_constants', 'rt_fast_trace', 'window_cull_order') {
+# perso (test 16): host copies' buffers kept in a pool and used again instead of made and freed for each copy
+# (LARP_EXP_COPY_POOL, larp-amd#1022, against the stutter when objects leave and re-enter the view).
+# On by default; off is the way back.
+foreach ($key in 'coalesce_sends', 'skip_untouched_lists', 'copies_on_graphics', 'keep_compression', 'scoped_twin_barriers', 'direct_constants', 'rt_fast_trace', 'window_cull_order', 'exp_copy_pool') {
     if ($opt[$key] -notin 'on', 'off') {
         throw "${ini}: $key is on or off, not $($opt[$key])"
     }
@@ -233,6 +236,7 @@ if ($opt['scoped_twin_barriers'] -eq 'off') { $env:LARP_SCOPED_TWIN_BARRIERS = '
 if ($opt['direct_constants'] -eq 'off') { $env:LARP_DIRECT_CONSTANTS = '0' }
 if ($opt['rt_fast_trace'] -eq 'off') { $env:LARP_RT_FAST_TRACE = '0' }
 if ($opt['window_cull_order'] -eq 'off') { $env:LARP_WINDOW_CULL_ORDER = '0' }
+if ($opt['exp_copy_pool'] -eq 'off') { $env:LARP_EXP_COPY_POOL = '0' }
 # No replacement shaders: an empty folder of them (LARP_SHADER_REPLACE names a folder; '0' was read as one and larp quit).
 if ($opt['shader_replace'] -eq 'off') { $none = Join-Path $bin 'shader-replace-none'; New-Item -ItemType Directory -Force $none | Out-Null; $env:LARP_SHADER_REPLACE = $none }
 

@@ -12,25 +12,27 @@ INSTALL
 4. In data\7952987A\settings.ini, adapt resolution (3440x1440 here). language (en here)
    sets larp's menus; change it to your language if you like.
 5. At the first launch, all shaders are rebuilt: allow 20 to 40 minutes
-   on the title screen. Later launches are quick.
+   on the title screen. Later launches are quick. Coming from stable 4,
+   they are not rebuilt.
 
 CONTENT
-- bin\larp.exe: larp-amd 4.6.1 + PRs #832, #833, #834, #835, #661, #720, #873, #444, #134
-  and #911, + LarpCity PRs (submissions to the card, texture streaming, shadows,
-  screen effect switches, the game's command lists translated by larp's threads,
-  barriers, ray tracing, XeSS frame generation on its own queue, shader translator,
-  compressed textures kept, table constants through root views, flickering windows),
+- bin\larp.exe: larp-amd 4.6.1 + PRs #832, #833, #834, #835, #661, #720, #873, #444, #134,
+  #911, #997 and #1022 (copy buffers kept in a pool, against hitches), + LarpCity PRs
+  (submissions to the card, texture streaming, shadows, screen effect switches, the
+  game's command lists translated by larp's threads, barriers, ray tracing, XeSS frame
+  generation on its own queue, shader translator, compressed textures kept, table
+  constants through root views, flickering windows, FSR frame generation fixes),
   + a floor for the anisotropic filtering (anisotropy key), the object detail distance
   hold (lod_scale), DPI awareness (sharp window at any display scale), an F10 switch
   for textures at speed (texture_speed_drop) and uploads on the graphics queue.
 - bin\shader-replace\: the replacement shaders built with this version.
 - bin\launch.ps1: the launcher, with the upscaler_scale, anisotropy, card_times, virtual_hud,
   defer_lists, coalesce_sends, skip_untouched_lists, copies_on_graphics, xefg_queue,
-  keep_compression, scoped_twin_barriers, direct_constants, rt_fast_trace and
-  window_cull_order keys.
+  keep_compression, scoped_twin_barriers, direct_constants, rt_fast_trace,
+  window_cull_order and exp_copy_pool keys.
 - options.ini: XeSS 2x, pipeline_wait 8, game_taa keep, defer_lists on.
-- data\7952987A\settings.ini: the game's graphics settings, none above the console's
-  (Series X) value. Their differences from larp-amd are listed in the repository's
+- data\7952987A\settings.ini: the game's graphics settings in use on the author's PC,
+  none above the console's (Series X) value. Their differences from larp-amd are listed in the repository's
   README (Visual settings section).
 
 CAUTION
