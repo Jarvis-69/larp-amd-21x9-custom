@@ -19,7 +19,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default'; defer_lists = 'off'; coalesce_sends = 'on'; skip_untouched_lists = 'on'; copies_on_graphics = 'on'; xefg_queue = 'compute'; keep_compression = 'on'; scoped_twin_barriers = 'on'; direct_constants = 'on'; rt_fast_trace = 'on'; window_cull_order = 'on'; exp_copy_pool = 'on' }
+$opt = @{ frame_rate = 'default'; stream_budget = 'default'; wave_lanes = 'default'; darner_mouse = 'default'; fsr_fg_version = 'default'; gpu_debug = 'on'; mesh_counts = 'default'; heap_first_lane = 'default'; audio_gain = 'default'; audio_reverb = 'on'; byte_views = 'default'; shader_replace = 'on' ; pipeline_wait = 'full'; cpu_cores = 'fast'; compile_threads = 'max'; leave_out = 'none'; fg_hudless = 'on'; heap_nonuniform = 'default'; no_live_quads = 'default'; amd_leave_out = 'default'; defer_discards = 'off'; pipeline_hold = 'all'; fg_proxy = 'off'; antilag2 = 'menu'; xess_fg = 'off'; game_taa = 'auto'; prompts = 'auto'; bindings_only = 'off'; virtual_hud = 'off'; upscaler_scale = 'default'; card_times = 'off'; anisotropy = 'default'; defer_lists = 'off'; coalesce_sends = 'on'; skip_untouched_lists = 'on'; copies_on_graphics = 'on'; xefg_queue = 'compute'; keep_compression = 'on'; scoped_twin_barriers = 'on'; direct_constants = 'on'; rt_fast_trace = 'on'; window_cull_order = 'on'; exp_copy_pool = 'on'; fast_legacy_mul = 'off'; hdr = 'off'; hdr_paper_white = 'default'; amd_wave32_cs = 'on'; kills_go_on = 'on' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -149,10 +149,27 @@ if ($opt['defer_lists'] -notin 'off', 'on', 'auto') {
 # perso (test 16): host copies' buffers kept in a pool and used again instead of made and freed for each copy
 # (LARP_EXP_COPY_POOL, larp-amd#1022, against the stutter when objects leave and re-enter the view).
 # On by default; off is the way back.
-foreach ($key in 'coalesce_sends', 'skip_untouched_lists', 'copies_on_graphics', 'keep_compression', 'scoped_twin_barriers', 'direct_constants', 'rt_fast_trace', 'window_cull_order', 'exp_copy_pool') {
+# perso (2026-12-11): the console's legacy multiply (0 times anything is 0) translated to a plain multiply instead
+# of a five-instruction guard (LARP_FAST_LEGACY_MUL, as larpcity#5136): shaders about 24% shorter, but 0 times an
+# infinity or a NaN gives NaN, which can show as black blocks. Part of the shader translation: a change translates
+# the shaders again once (earlier translations stay in the cache). Off by default, as on the console.
+# perso (test 19): on AMD, compute shaders whose lanes are on their own declare waves of 32 (LARP_AMD_WAVE32_CS,
+# larpcity#5508), and the pixel shaders larp-amd keeps from the first kill form (the AMD driver removed the device
+# there) keep their quad partners past a kill (LARP_KILLS_GO_ON, larpcity#3535: no stepped outlines on alpha-tested
+# edges). Both part of the shader translation; on by default, off is the way back.
+foreach ($key in 'coalesce_sends', 'skip_untouched_lists', 'copies_on_graphics', 'keep_compression', 'scoped_twin_barriers', 'direct_constants', 'rt_fast_trace', 'window_cull_order', 'exp_copy_pool', 'fast_legacy_mul', 'amd_wave32_cs', 'kills_go_on') {
     if ($opt[$key] -notin 'on', 'off') {
         throw "${ini}: $key is on or off, not $($opt[$key])"
     }
+}
+# perso (test 18): HDR10 output (LARP_HDR=1) when Windows has HDR on for the display: the title gets the display's
+# luminance and the swap chain presents PQ / BT.2020, as the console does in HDR. The HUD stays SDR at
+# hdr_paper_white nits (LARP_HDR_PAPER_WHITE, 80 to 500, larp's default 150). Off by default; off is the way back.
+if ($opt['hdr'] -notin 'on', 'off') {
+    throw "${ini}: hdr is on or off, not $($opt['hdr'])"
+}
+if ($opt['hdr_paper_white'] -ne 'default' -and ($opt['hdr_paper_white'] -notmatch '^[0-9]{2,3}$' -or [int]$opt['hdr_paper_white'] -lt 80 -or [int]$opt['hdr_paper_white'] -gt 500)) {
+    throw "${ini}: hdr_paper_white is default or a number of nits from 80 to 500, not $($opt['hdr_paper_white'])"
 }
 # perso (test 9): XeSS frame generation's interpolation on a compute queue of its own (larpcity#4487), or on the graphics
 # queue as before (LARP_XEFG_QUEUE=graphics, the way back).
@@ -237,6 +254,11 @@ if ($opt['direct_constants'] -eq 'off') { $env:LARP_DIRECT_CONSTANTS = '0' }
 if ($opt['rt_fast_trace'] -eq 'off') { $env:LARP_RT_FAST_TRACE = '0' }
 if ($opt['window_cull_order'] -eq 'off') { $env:LARP_WINDOW_CULL_ORDER = '0' }
 if ($opt['exp_copy_pool'] -eq 'off') { $env:LARP_EXP_COPY_POOL = '0' }
+if ($opt['fast_legacy_mul'] -eq 'on') { $env:LARP_FAST_LEGACY_MUL = '1' }
+if ($opt['amd_wave32_cs'] -eq 'off') { $env:LARP_AMD_WAVE32_CS = '0' }
+if ($opt['kills_go_on'] -eq 'off') { $env:LARP_KILLS_GO_ON = '0' }
+if ($opt['hdr'] -eq 'on') { $env:LARP_HDR = '1' }
+if ($opt['hdr_paper_white'] -ne 'default') { $env:LARP_HDR_PAPER_WHITE = $opt['hdr_paper_white'] }
 # No replacement shaders: an empty folder of them (LARP_SHADER_REPLACE names a folder; '0' was read as one and larp quit).
 if ($opt['shader_replace'] -eq 'off') { $none = Join-Path $bin 'shader-replace-none'; New-Item -ItemType Directory -Force $none | Out-Null; $env:LARP_SHADER_REPLACE = $none }
 

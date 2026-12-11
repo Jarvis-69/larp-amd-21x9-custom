@@ -53,9 +53,13 @@ pub const REVISIONS: &[(&str, u32)] = &[
     ("amd_split_joins", 1),
     // AMD-native med3/arcp rcp lowering.
     ("amd_fast_math", 1),
-    ("fast_legacy_mul", 1),
+    // `LARP_FAST_LEGACY_MUL=1`; 2: kept exact for non-finite factors and NaN tests.
+    ("fast_legacy_mul", 2),
     ("native_half_ops", 1),
     ("native_min_max", 1),
+    // AMD: `WaveSize(32)` for compute programs whose lanes are on their own
+    // (`lower::amd_wave32_cs`, LarpCity #5508).
+    ("amd_wave32_cs", 1),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
@@ -76,6 +80,7 @@ fn takes(name: &str) -> bool {
         "fast_legacy_mul" => lower::fast_legacy_mul(),
         "native_half_ops" => super::half_convert::native_ops(),
         "native_min_max" => super::half_convert::native_min_max(),
+        "amd_wave32_cs" => lower::amd_wave32_cs(),
         _ => true,
     }
 }
