@@ -53,7 +53,8 @@ pub const REVISIONS: &[(&str, u32)] = &[
     ("amd_split_joins", 1),
     // AMD-native med3/arcp rcp lowering.
     ("amd_fast_math", 1),
-    ("fast_legacy_mul", 1),
+    // `LARP_FAST_LEGACY_MUL=1`; 2: kept exact for non-finite factors and NaN tests.
+    ("fast_legacy_mul", 2),
     ("native_half_ops", 1),
     ("native_min_max", 1),
 ];

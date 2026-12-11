@@ -509,6 +509,10 @@ struct Lower<'a> {
     exports: HashMap<Site, &'a Export>,
     /// Signature element of each hardware color export slot ([`color_outputs`]).
     color_outputs: [Option<usize>; 8],
+    /// Whether the program classifies floats (`v_cmp*_class_f32/f16`), looking for
+    /// NaN or Inf: there the legacy product keeps its exact `0 × anything = 0`
+    /// ([`Self::fast_mul_ok`]).
+    has_class_check: bool,
     interps: HashMap<Site, &'a Interp>,
     handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
     /// Element strides read from the host's table by heap slot
@@ -3057,6 +3061,12 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
+        let has_class_check = insts().any(|i| {
+            matches!(
+                i.name(),
+                "v_cmp_class_f32" | "v_cmp_class_f16" | "v_cmpx_class_f32" | "v_cmpx_class_f16"
+            )
+        });
         let writes_uavs = insts().any(|i| {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
                 && (i.name().contains("store") || i.name().contains("atomic"))
@@ -3402,6 +3412,7 @@ impl<'a> Lower<'a> {
             scalar: x.res.scalar.iter().copied().collect(),
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
             color_outputs: color_outputs(&x.native.io, &x.outputs, &x.io.exports),
+            has_class_check,
             interps: {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
                 // A first half whose result is also read as data (an f16 second half keeps
@@ -5592,6 +5603,18 @@ impl<'a> Lower<'a> {
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
     }
 
+    /// Whether the legacy product of `a` and `b` may be the plain one
+    /// (`LARP_FAST_LEGACY_MUL`): not in a program that looks for NaN or Inf, nor
+    /// where either factor may be non-finite ([`Module::may_be_non_finite`]),
+    /// where `0 × Inf` would give NaN in place of 0, which shows as black blocks
+    /// (ported from `skuza-oss/vodka` f9586a27).
+    fn fast_mul_ok(&self, a: V, b: V) -> bool {
+        fast_legacy_mul()
+            && !self.has_class_check
+            && !self.s.m.may_be_non_finite(a, 3)
+            && !self.s.m.may_be_non_finite(b, 3)
+    }
+
     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
     ///
@@ -5605,7 +5628,7 @@ impl<'a> Lower<'a> {
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
-        if fast_legacy_mul() {
+        if self.fast_mul_ok(a, b) {
             return self.s.m.bin(c, Bin::Mul, a, b);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
@@ -11288,7 +11311,7 @@ impl<'a> Lower<'a> {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
                     }
-                    _ if fast_legacy_mul() => self.fmad(a, bb, acc),
+                    _ if self.fast_mul_ok(a, bb) => self.fmad(a, bb, acc),
                     _ => {
                         let m = self.legacy_mul(inst, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
@@ -11298,7 +11321,7 @@ impl<'a> Lower<'a> {
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = if name == "v_mad_legacy_f32" && fast_legacy_mul() {
+                let r = if name == "v_mad_legacy_f32" && self.fast_mul_ok(a, bb) {
                     self.fmad(a, bb, cc)
                 } else {
                     let m = if name == "v_mad_legacy_f32" {
